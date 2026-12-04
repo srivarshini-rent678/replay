@@ -26,6 +26,7 @@ const usage = `usage: replay <command>
                  -drain       exit once every run has finished
                  -id name     worker name (default: host name and process ID)
                  -lease 10s   how long a dead worker keeps its run
+  crash-m2       demo: kill one of two workers mid-run; the other finishes it
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
 REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.
@@ -100,6 +101,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		}
 		w.Run(ctx, *drain)
 		return nil
+	case "crash-m2":
+		return crashM2(ctx, st)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
