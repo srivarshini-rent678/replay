@@ -53,3 +53,48 @@ func Claim(ctx context.Context, db DB, workerID string, d time.Duration) (*Lease
 	}
 	return &l, err
 }
+
+// ErrLeaseLost means the lease has expired, so the task may already belong to
+// another worker.
+var ErrLeaseLost = errors.New("lease lost")
+
+// update changes the task only while the lease is still valid. Every write a
+// worker makes to its task goes through here.
+func (l Lease) update(ctx context.Context, db DB, set string, args ...any) error {
+	tag, err := db.Exec(ctx, `UPDATE tasks SET `+set+`
+		WHERE id = $1 AND fencing_token = $2 AND status = 'leased' AND lease_expires_at > now()`,
+		append([]any{l.TaskID, l.Token}, args...)...)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrLeaseLost
+	}
+	return err
+}
+
+// Extend makes the lease last for d from now.
+func (l Lease) Extend(ctx context.Context, db DB, d time.Duration) error {
+	return l.update(ctx, db, `lease_expires_at = now() + $3::interval`, d)
+}
+
+// Done marks the task as finished for good.
+func (l Lease) Done(ctx context.Context, db DB) error {
+	return l.update(ctx, db, `status = 'done'`)
+}
+
+// Reap returns tasks with expired leases to pending and reports how many.
+func Reap(ctx context.Context, db DB) (int64, error) {
+	tag, err := db.Exec(ctx, `
+		UPDATE tasks SET status = 'pending'
+		WHERE id IN (
+			SELECT id FROM tasks
+			WHERE status = 'leased' AND lease_expires_at <= now()
+			FOR UPDATE SKIP LOCKED
+		)`)
+	return tag.RowsAffected(), err
+}
+
+// Empty reports whether every task is done.
+func Empty(ctx context.Context, db DB) (bool, error) {
+	var empty bool
+	err := db.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM tasks WHERE status <> 'done')`).Scan(&empty)
+	return empty, err
+}

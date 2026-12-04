@@ -23,6 +23,10 @@ import (
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
+// lease is short so that tests recover from crashes quickly, but long enough
+// that a slow CI machine does not miss heartbeats.
+const lease = 2 * time.Second
+
 // newStore starts an empty PostgreSQL and returns a store and its URL.
 func newStore(t *testing.T) (store.Store, string) {
 	t.Helper()
@@ -105,6 +109,54 @@ func TestClaimsAreDistinct(t *testing.T) {
 	}
 }
 
+// Several workers share a queue, and one step outlives its lease. Heartbeats
+// must keep every step from running twice.
+func TestWorkersShareQueue(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	var mu sync.Mutex
+	ran := map[string]int{}
+	workflows := map[string]workflow.Func{
+		"test": func(wctx *workflow.Context, input json.RawMessage) (any, error) {
+			return workflow.Step(wctx, "step", func(context.Context) (int, error) {
+				mu.Lock()
+				ran[string(input)]++
+				mu.Unlock()
+				if string(input) == "0" {
+					time.Sleep(2 * lease)
+				}
+				return 0, nil
+			})
+		},
+	}
+	const runs = 40
+	for i := range runs {
+		if _, err := st.CreateRun(ctx, "test", json.RawMessage(fmt.Sprint(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := Worker{ID: fmt.Sprint("worker-", i), Store: st, Lease: lease, Workflows: workflows}
+			w.Run(ctx, true)
+		}()
+	}
+	wg.Wait()
+
+	if len(ran) != runs {
+		t.Errorf("%d runs executed, want %d", len(ran), runs)
+	}
+	for run, n := range ran {
+		if n != 1 {
+			t.Errorf("run %s executed %d times", run, n)
+		}
+	}
+}
+
 func TestReplay(t *testing.T) {
 	st, _ := newStore(t)
 	ctx, interrupt := context.WithCancel(context.Background())
@@ -113,7 +165,7 @@ func TestReplay(t *testing.T) {
 	calls := map[string]int{}
 	var seen []string // what the workflow saw after two steps, per execution
 
-	w := Worker{Store: st, Workflows: map[string]workflow.Func{
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
 		"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
 			// Different on every call, so only a saved result can match.
 			n, err := workflow.Step(wctx, "random", func(context.Context) (int64, error) {
@@ -147,12 +199,8 @@ func TestReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.Run(ctx, id); err == nil {
-		t.Fatal("first execution was not interrupted")
-	}
-	if err := w.RunAll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	w.Run(ctx, true) // returns when the step interrupts it
+	w.Run(context.Background(), true)
 
 	if len(seen) != 2 || seen[0] != seen[1] {
 		t.Errorf("replay saw different results: %q", seen)
@@ -169,7 +217,7 @@ func TestReplay(t *testing.T) {
 func TestFailedStepFailsRun(t *testing.T) {
 	st, _ := newStore(t)
 	ctx := context.Background()
-	w := Worker{Store: st, Workflows: map[string]workflow.Func{
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
 		"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
 			return workflow.Step(wctx, "bad", func(context.Context) (int, error) {
 				return 0, errors.New("boom")
@@ -180,9 +228,7 @@ func TestFailedStepFailsRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.Run(ctx, id); err != nil {
-		t.Fatal(err)
-	}
+	w.Run(ctx, true)
 	if run, err := st.GetRun(ctx, id); err != nil || run.Status != store.Failed {
 		t.Errorf("got run %+v, %v; want it failed", run, err)
 	}
@@ -213,8 +259,9 @@ func TestResumeAfterKill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := Worker{Store: store.Store{DB: db}, Workflows: workflows, CrashAfter: "two"}
-		t.Fatalf("child worker survived: %v", w.RunAll(ctx))
+		w := Worker{ID: "child", Store: store.Store{DB: db}, Lease: lease, Workflows: workflows, CrashAfter: "two"}
+		w.Run(ctx, true)
+		t.Fatal("child worker survived")
 	}
 
 	st, url := newStore(t)
@@ -232,10 +279,8 @@ func TestResumeAfterKill(t *testing.T) {
 		t.Fatalf("after the kill: %d steps saved, %v; want 2: %s", len(saved), err, out)
 	}
 
-	w := Worker{Store: st, Workflows: workflows}
-	if err := w.RunAll(ctx); err != nil {
-		t.Fatal(err)
-	}
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: workflows}
+	w.Run(ctx, true)
 	if len(ran) != 1 || ran[0] != "three" {
 		t.Errorf("steps run after restart: %v; want only three", ran)
 	}

@@ -5,7 +5,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,13 +43,6 @@ func (s Store) CreateRun(ctx context.Context, workflowType string, input json.Ra
 	return id, err
 }
 
-// UnfinishedRuns returns the IDs of all running runs, oldest first.
-func (s Store) UnfinishedRuns(ctx context.Context) ([]string, error) {
-	rows, _ := s.DB.Query(ctx,
-		`SELECT id::text FROM workflow_runs WHERE status = $1 ORDER BY created_at`, Running)
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 func (s Store) GetRun(ctx context.Context, id string) (Run, error) {
 	var r Run
 	err := s.DB.QueryRow(ctx,
@@ -75,22 +67,27 @@ func (s Store) StepResults(ctx context.Context, runID string) (map[string]json.R
 
 // SaveStep appends a finished step to the run's history. It fails if the step
 // was already saved.
-func (s Store) SaveStep(ctx context.Context, runID, stepID string, result json.RawMessage) error {
-	_, err := s.DB.Exec(ctx, `
-		INSERT INTO history_events (run_id, seq, step_id, kind, payload)
-		SELECT $1::uuid, coalesce(max(seq), 0) + 1, $2::text, 'step.completed', $3::json
-		FROM history_events WHERE run_id = $1::uuid`,
-		runID, stepID, result)
-	return err
+func (s Store) SaveStep(ctx context.Context, l queue.Lease, stepID string, result json.RawMessage) error {
+	return appendEvent(ctx, s.DB, l.RunID, stepID, "step.completed", result)
 }
 
-// FinishRun sets a running run's final status and output.
-func (s Store) FinishRun(ctx context.Context, id, status string, output json.RawMessage) error {
-	tag, err := s.DB.Exec(ctx,
-		`UPDATE workflow_runs SET status = $2, output = $3 WHERE id = $1 AND status = $4`,
-		id, status, output, Running)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = fmt.Errorf("run %s is not running", id)
-	}
+// FinishRun sets the run's final status and output, and finishes its task.
+func (s Store) FinishRun(ctx context.Context, l queue.Lease, status string, output json.RawMessage) error {
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := l.Done(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`UPDATE workflow_runs SET status = $2, output = $3 WHERE id = $1`, l.RunID, status, output)
+		return err
+	})
+}
+
+func appendEvent(ctx context.Context, db queue.DB, runID, stepID, kind string, payload json.RawMessage) error {
+	_, err := db.Exec(ctx, `
+		INSERT INTO history_events (run_id, seq, step_id, kind, payload)
+		SELECT $1::uuid, coalesce(max(seq), 0) + 1, $2::text, $3::text, $4::json
+		FROM history_events WHERE run_id = $1::uuid`,
+		runID, stepID, kind, payload)
 	return err
 }

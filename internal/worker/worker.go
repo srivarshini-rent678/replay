@@ -9,43 +9,105 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
+	"github.com/srivarshini-rent678/replay/internal/queue"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
-// Worker executes runs one at a time. There are no leases yet, so only one
-// worker may use a database at once.
+const pollInterval = 200 * time.Millisecond
+
+// Worker claims tasks and executes their runs, one at a time. Any number of
+// workers can share a database.
 type Worker struct {
+	ID        string
 	Store     store.Store
 	Workflows map[string]workflow.Func // by workflow type
+	Lease     time.Duration            // how long a dead worker keeps its task
 
 	// CrashAfter names a step. The worker kills its own process as soon as
 	// that step is saved. For crash tests and demos only.
 	CrashAfter string
 }
 
-// RunAll executes every unfinished run once, then returns.
-func (w *Worker) RunAll(ctx context.Context) error {
-	ids, err := w.Store.UnfinishedRuns(ctx)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, id := range ids {
-		if err := w.Run(ctx, id); err != nil {
-			errs = append(errs, fmt.Errorf("run %s: %w", id, err))
+// Run executes tasks until ctx is cancelled or, if drain is set, until every
+// task is done.
+func (w *Worker) Run(ctx context.Context, drain bool) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go w.reap(ctx)
+
+	for ctx.Err() == nil {
+		lease, err := queue.Claim(ctx, w.Store.DB, w.ID, w.Lease)
+		if err == nil && lease != nil {
+			if err := w.execute(ctx, *lease); err != nil {
+				// The lease expires, and then any worker can try again.
+				slog.Error("run interrupted", "run", lease.RunID, "err", err)
+			}
+			continue
+		}
+		if err == nil && drain {
+			var empty bool
+			if empty, err = queue.Empty(ctx, w.Store.DB); empty {
+				return
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			slog.Error("claim task", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(pollInterval):
 		}
 	}
-	return errors.Join(errs...)
 }
 
-// Run executes one run, replaying the steps it has already finished. It
-// returns an error if the run was interrupted; the run then stays unfinished
-// and can be executed again. A workflow that fails is not an error here: the
-// failure is saved as the run's outcome.
-func (w *Worker) Run(ctx context.Context, id string) error {
-	run, err := w.Store.GetRun(ctx, id)
+// reap returns the tasks of dead workers to the queue.
+func (w *Worker) reap(ctx context.Context) {
+	tick := time.NewTicker(w.Lease / 3)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if n, err := queue.Reap(ctx, w.Store.DB); err != nil && ctx.Err() == nil {
+			slog.Error("reap expired leases", "err", err)
+		} else if n > 0 {
+			slog.Warn("expired leases returned to the queue", "tasks", n)
+		}
+	}
+}
+
+// heartbeat extends the lease until ctx ends. If the lease is lost, it calls
+// stop to interrupt the run.
+func (w *Worker) heartbeat(ctx context.Context, stop func(), lease queue.Lease) {
+	tick := time.NewTicker(w.Lease / 3)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		err := lease.Extend(ctx, w.Store.DB, w.Lease)
+		if errors.Is(err, queue.ErrLeaseLost) {
+			stop()
+			return
+		}
+		if err != nil && ctx.Err() == nil {
+			slog.Error("extend lease", "run", lease.RunID, "err", err)
+		}
+	}
+}
+
+// execute runs one workflow, replaying the steps it has already finished. It
+// returns an error if the run was interrupted. A workflow that fails is not an
+// error here: the failure is saved as the run's outcome.
+func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
+	run, err := w.Store.GetRun(ctx, lease.RunID)
 	if err != nil {
 		return err
 	}
@@ -53,17 +115,23 @@ func (w *Worker) Run(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("unknown workflow type %q", run.Type)
 	}
-	history, err := w.Store.StepResults(ctx, id)
+	history, err := w.Store.StepResults(ctx, run.ID)
 	if err != nil {
 		return err
 	}
-	slog.Info("run started", "run", id, "type", run.Type, "steps_in_history", len(history))
+	slog.Info("run started", "run", run.ID, "type", run.Type, "token", lease.Token, "steps_in_history", len(history))
 
-	wctx := workflow.NewContext(ctx, journal{w.Store, id, w.CrashAfter}, history)
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go w.heartbeat(runCtx, stop, lease)
+
+	wctx := workflow.NewContext(runCtx, journal{w, lease}, history)
 	result, err := fn(wctx, run.Input)
+	stopped := wctx.Err()
+	stop() // no heartbeat may run while the task is being finished
 
 	// The error that stopped the run counts even if the workflow ignored it.
-	if stopped := wctx.Err(); stopped != nil {
+	if stopped != nil {
 		var stepErr *workflow.StepError
 		if !errors.As(stopped, &stepErr) {
 			return stopped
@@ -71,34 +139,33 @@ func (w *Worker) Run(ctx context.Context, id string) error {
 		err = stopped
 	}
 
+	output, encodeErr := json.Marshal(result)
+	if err == nil {
+		err = encodeErr
+	}
 	status := store.Completed
 	if err != nil {
 		status = store.Failed
-		result = map[string]string{"error": err.Error()}
+		output, _ = json.Marshal(map[string]string{"error": err.Error()})
 	}
-	output, err := json.Marshal(result)
-	if err != nil {
-		return fmt.Errorf("encode output: %w", err)
-	}
-	if err := w.Store.FinishRun(ctx, id, status, output); err != nil {
+	if err := w.Store.FinishRun(ctx, lease, status, output); err != nil {
 		return err
 	}
-	slog.Info("run finished", "run", id, "status", status, "output", string(output))
+	slog.Info("run finished", "run", run.ID, "status", status, "output", string(output))
 	return nil
 }
 
 // journal saves the steps of one run.
 type journal struct {
-	store      store.Store
-	runID      string
-	crashAfter string
+	w     *Worker
+	lease queue.Lease
 }
 
 func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMessage) error {
-	if err := j.store.SaveStep(ctx, j.runID, stepID, result); err != nil {
+	if err := j.w.Store.SaveStep(ctx, j.lease, stepID, result); err != nil {
 		return err
 	}
-	if name := stepID[:strings.LastIndexByte(stepID, '#')]; name == j.crashAfter {
+	if name := stepID[:strings.LastIndexByte(stepID, '#')]; name == j.w.CrashAfter {
 		slog.Warn("crashing on purpose", "after_step", stepID)
 		kill()
 	}
