@@ -66,9 +66,14 @@ func (s Store) StepResults(ctx context.Context, runID string) (map[string]json.R
 }
 
 // SaveStep appends a finished step to the run's history. It fails if the step
-// was already saved.
+// was already saved or the lease is lost.
 func (s Store) SaveStep(ctx context.Context, l queue.Lease, stepID string, result json.RawMessage) error {
-	return appendEvent(ctx, s.DB, l.RunID, stepID, "step.completed", result)
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := l.Fence(ctx, tx); err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", result)
+	})
 }
 
 // FinishRun sets the run's final status and output, and finishes its task.
@@ -83,8 +88,8 @@ func (s Store) FinishRun(ctx context.Context, l queue.Lease, status string, outp
 	})
 }
 
-func appendEvent(ctx context.Context, db queue.DB, runID, stepID, kind string, payload json.RawMessage) error {
-	_, err := db.Exec(ctx, `
+func appendEvent(ctx context.Context, tx pgx.Tx, runID, stepID, kind string, payload json.RawMessage) error {
+	_, err := tx.Exec(ctx, `
 		INSERT INTO history_events (run_id, seq, step_id, kind, payload)
 		SELECT $1::uuid, coalesce(max(seq), 0) + 1, $2::text, $3::text, $4::json
 		FROM history_events WHERE run_id = $1::uuid`,
