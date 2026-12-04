@@ -3,18 +3,23 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/srivarshini-rent678/replay/internal/store"
+	"github.com/srivarshini-rent678/replay/internal/worker"
 	"github.com/srivarshini-rent678/replay/migrations"
 )
 
 const usage = `usage: replay <command>
 
-  migrate   create or update the database schema
+  migrate        create or update the database schema
+  start <type>   create a run of a workflow
+  worker         execute every unfinished run, then exit
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).`
 
@@ -41,10 +46,24 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return err
 	}
 	defer db.Close()
+	st := store.Store{DB: db}
 
 	switch cmd {
 	case "migrate":
 		return migrations.Run(ctx, db)
+	case "start":
+		if len(args) != 1 || workflows[args[0]] == nil {
+			return fmt.Errorf("start needs a known workflow type\n%s", usage)
+		}
+		id, err := st.CreateRun(ctx, args[0], json.RawMessage("null"))
+		if err != nil {
+			return err
+		}
+		fmt.Println(id)
+		return nil
+	case "worker":
+		w := worker.Worker{Store: st, Workflows: workflows}
+		return w.RunAll(ctx)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
