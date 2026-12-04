@@ -15,6 +15,7 @@ func (j memJournal) SaveStep(_ context.Context, id string, result json.RawMessag
 }
 
 func (memJournal) StepReplayed(context.Context, string) error { return nil }
+func (memJournal) LLMCalled(context.Context, string) error    { return nil }
 
 func value(v int) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { return v, nil }
@@ -22,7 +23,7 @@ func value(v int) func(context.Context) (int, error) {
 
 func TestStepReturnsSavedResult(t *testing.T) {
 	saved := memJournal{}
-	first := NewContext(context.Background(), "run", saved, nil)
+	first := NewContext(context.Background(), "run", saved, nil, LLMConfig{})
 	// The same name twice: the call number keeps the results apart.
 	for _, want := range []int{1, 2} {
 		if got, err := Step(first, "n", value(want)); got != want || err != nil {
@@ -30,7 +31,7 @@ func TestStepReturnsSavedResult(t *testing.T) {
 		}
 	}
 
-	replay := NewContext(context.Background(), "run", saved, saved)
+	replay := NewContext(context.Background(), "run", saved, saved, LLMConfig{})
 	for _, want := range []int{1, 2} {
 		if got, err := Step(replay, "n", value(99)); got != want || err != nil {
 			t.Fatalf("replay: got %d, %v; want %d", got, err, want)
@@ -40,7 +41,7 @@ func TestStepReturnsSavedResult(t *testing.T) {
 
 func TestStepRejectsChangedOrder(t *testing.T) {
 	history := map[string]json.RawMessage{"a#1": json.RawMessage("1")}
-	ctx := NewContext(context.Background(), "run", memJournal{}, history)
+	ctx := NewContext(context.Background(), "run", memJournal{}, history, LLMConfig{})
 	_, err := Step(ctx, "b", value(2))
 	var stepErr *StepError
 	if err == nil || errors.As(err, &stepErr) {
@@ -51,7 +52,7 @@ func TestStepRejectsChangedOrder(t *testing.T) {
 // Every attempt at a step must send the same key.
 func TestIdempotencyKey(t *testing.T) {
 	for range 2 {
-		ctx := NewContext(context.Background(), "run", memJournal{}, nil)
+		ctx := NewContext(context.Background(), "run", memJournal{}, nil, LLMConfig{})
 		for _, want := range []string{"run:order#1", "run:order#2"} {
 			got, err := Step(ctx, "order", func(ctx context.Context) (string, error) { return IdempotencyKey(ctx), nil })
 			if got != want || err != nil {
@@ -62,7 +63,7 @@ func TestIdempotencyKey(t *testing.T) {
 }
 
 func TestStepErrorStopsRun(t *testing.T) {
-	ctx := NewContext(context.Background(), "run", memJournal{}, nil)
+	ctx := NewContext(context.Background(), "run", memJournal{}, nil, LLMConfig{})
 	boom := errors.New("boom")
 	Step(ctx, "bad", func(context.Context) (int, error) { return 0, boom })
 	if _, err := Step(ctx, "next", value(1)); !errors.Is(err, boom) {

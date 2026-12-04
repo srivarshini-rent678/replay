@@ -316,6 +316,41 @@ func TestRetries(t *testing.T) {
 	}
 }
 
+func TestTokenBudget(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	calls := 0
+	w := Worker{ID: "worker", Store: st, Lease: lease,
+		LLM: workflow.LLMConfig{TokenBudget: 100, Backend: func(context.Context, string) (workflow.LLMReply, error) {
+			calls++
+			return workflow.LLMReply{Tokens: 60}, nil
+		}},
+		Workflows: map[string]workflow.Func{
+			"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+				if _, err := workflow.LLM(wctx, "ask", "within the budget"); err != nil {
+					return nil, err
+				}
+				return workflow.LLM(wctx, "ask", "over the budget")
+			},
+		}}
+	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w.Run(ctx, true)
+
+	run, err := st.GetRun(ctx, id)
+	if err != nil || run.Status != store.Failed || !strings.Contains(string(run.Output), "token budget") {
+		t.Errorf("got run %+v, %v; want it failed over its token budget", run, err)
+	}
+	var recorded int
+	err = st.DB.QueryRow(ctx, `SELECT count(*) FROM history_events WHERE run_id = $1 AND kind = 'llm.called'`, id).Scan(&recorded)
+	if err != nil || calls != 2 || recorded != calls {
+		t.Errorf("%d LLM calls, %d in history, %v; want 2 and no retry", calls, recorded, err)
+	}
+}
+
 func explode(context.Context) (int, error) { panic("boom") }
 
 func TestPanickingStepFailsOnlyItsRun(t *testing.T) {
