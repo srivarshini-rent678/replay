@@ -8,11 +8,13 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -314,5 +316,24 @@ func TestResumeAfterKill(t *testing.T) {
 	}
 	if run, err := st.GetRun(ctx, id); err != nil || run.Status != store.Completed {
 		t.Errorf("got run %+v, %v; want it completed", run, err)
+	}
+
+	rows, _ := st.DB.Query(ctx, `
+		SELECT concat_ws(' ', kind, nullif(step_id, ''), payload->>'worker_id', payload->>'fencing_token')
+		FROM (SELECT seq, kind, step_id, CASE WHEN kind = 'lease.acquired' THEN payload END AS payload
+		      FROM history_events WHERE run_id = $1) e
+		ORDER BY seq`, id)
+	events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	want := []string{
+		"lease.acquired child 1",
+		"step.completed one#1",
+		"step.completed two#2",
+		"lease.acquired worker 2",
+		"step.replayed one#1",
+		"step.replayed two#2",
+		"step.completed three#3",
+	}
+	if err != nil || !slices.Equal(events, want) {
+		t.Errorf("got history %q, %v; want %q", events, err, want)
 	}
 }

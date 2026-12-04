@@ -40,7 +40,7 @@ func (w *Worker) Run(ctx context.Context, drain bool) {
 	go w.reap(ctx)
 
 	for ctx.Err() == nil {
-		lease, err := queue.Claim(ctx, w.Store.DB, w.ID, w.Lease)
+		lease, err := w.Store.Claim(ctx, w.ID, w.Lease)
 		if err == nil && lease != nil {
 			if err := w.execute(ctx, *lease); err != nil {
 				// The lease expires, and then any worker can try again.
@@ -181,6 +181,10 @@ func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMes
 		kill()
 	}
 	return nil
+}
+
+func (j journal) StepReplayed(ctx context.Context, stepID string) error {
+	return j.w.Store.StepReplayed(ctx, j.lease, stepID)
 }
 
 // kill ends the process at once with SIGKILL (TerminateProcess on Windows), so

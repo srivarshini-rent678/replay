@@ -44,6 +44,28 @@ func (s Store) CreateRun(ctx context.Context, workflowType string, input json.Ra
 	return id, err
 }
 
+// Claim leases the next due task to a worker and records the lease in the run's
+// history. It returns nil if no task is due.
+//
+// Events between one lease.acquired and the next were all written under the
+// first lease, because writes from a lost lease are rejected.
+func (s Store) Claim(ctx context.Context, workerID string, d time.Duration) (*queue.Lease, error) {
+	var l *queue.Lease
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var err error
+		l, err = queue.Claim(ctx, tx, workerID, d)
+		if err != nil || l == nil {
+			return err
+		}
+		payload, err := json.Marshal(map[string]any{"worker_id": workerID, "fencing_token": l.Token})
+		if err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, l.RunID, "", "lease.acquired", payload)
+	})
+	return l, err
+}
+
 func (s Store) GetRun(ctx context.Context, id string) (Run, error) {
 	var r Run
 	err := s.DB.QueryRow(ctx,
@@ -74,6 +96,16 @@ func (s Store) SaveStep(ctx context.Context, l queue.Lease, stepID string, resul
 			return err
 		}
 		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", result)
+	})
+}
+
+// StepReplayed records that a worker took a step's result from history.
+func (s Store) StepReplayed(ctx context.Context, l queue.Lease, stepID string) error {
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := l.Fence(ctx, tx); err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, l.RunID, stepID, "step.replayed", nil)
 	})
 }
 
