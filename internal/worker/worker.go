@@ -25,6 +25,7 @@ type Worker struct {
 	Store     store.Store
 	Workflows map[string]workflow.Func // by workflow type
 	Lease     time.Duration            // how long a dead worker keeps its task
+	RetryBase time.Duration            // longest delay before a step's first retry
 
 	// CrashAfter names a step. The worker kills its own process as soon as
 	// that step is saved. For crash tests and demos only.
@@ -136,7 +137,11 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 		if !errors.As(stopped, &stepErr) {
 			return stopped
 		}
-		err = stopped
+		retry, err := w.Store.FailStep(ctx, lease, w.RetryBase, errorOutput(stepErr))
+		if err == nil {
+			slog.Warn("step failed", "run", run.ID, "err", stepErr, "retry", retry)
+		}
+		return err
 	}
 
 	output, encodeErr := json.Marshal(result)
@@ -146,13 +151,19 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	status := store.Completed
 	if err != nil {
 		status = store.Failed
-		output, _ = json.Marshal(map[string]string{"error": err.Error()})
+		output = errorOutput(err)
 	}
 	if err := w.Store.FinishRun(ctx, lease, status, output); err != nil {
 		return err
 	}
 	slog.Info("run finished", "run", run.ID, "status", status, "output", string(output))
 	return nil
+}
+
+// errorOutput is the output of a failed run.
+func errorOutput(err error) json.RawMessage {
+	output, _ := json.Marshal(map[string]string{"error": err.Error()}) // cannot fail
+	return output
 }
 
 // journal saves the steps of one run.

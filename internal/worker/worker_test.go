@@ -214,23 +214,51 @@ func TestReplay(t *testing.T) {
 	}
 }
 
-func TestFailedStepFailsRun(t *testing.T) {
+func TestRetries(t *testing.T) {
 	st, _ := newStore(t)
 	ctx := context.Background()
-	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
-		"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
-			return workflow.Step(wctx, "bad", func(context.Context) (int, error) {
+	calls := map[string]int{}
+	// failing returns a step that fails the given number of times.
+	failing := func(name string, failures int) func(context.Context) (int, error) {
+		return func(context.Context) (int, error) {
+			calls[name]++
+			if calls[name] <= failures {
 				return 0, errors.New("boom")
-			})
+			}
+			return 0, nil
+		}
+	}
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
+		"always-fails": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			return workflow.Step(wctx, "bad", failing("bad", 1000))
+		},
+		// Eight failures in all, but the limit is per step.
+		"recovers": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			if _, err := workflow.Step(wctx, "a", failing("a", 4)); err != nil {
+				return nil, err
+			}
+			return workflow.Step(wctx, "b", failing("b", 4))
 		},
 	}}
-	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
-	if err != nil {
-		t.Fatal(err)
+	want := map[string]string{"always-fails": store.Failed, "recovers": store.Completed}
+	ids := map[string]string{}
+	for name := range want {
+		id, err := st.CreateRun(ctx, name, json.RawMessage("null"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = id
 	}
+
 	w.Run(ctx, true)
-	if run, err := st.GetRun(ctx, id); err != nil || run.Status != store.Failed {
-		t.Errorf("got run %+v, %v; want it failed", run, err)
+
+	for name, status := range want {
+		if run, err := st.GetRun(ctx, ids[name]); err != nil || run.Status != status {
+			t.Errorf("%s: got run %+v, %v; want it %s", name, run, err, status)
+		}
+	}
+	if calls["bad"] != 5 || calls["a"] != 5 || calls["b"] != 5 {
+		t.Errorf("got calls %v, want 5 of each", calls)
 	}
 }
 
