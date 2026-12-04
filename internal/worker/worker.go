@@ -145,7 +145,7 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 		if !errors.As(stopped, &stepErr) {
 			return stopped
 		}
-		retry, err := w.Store.FailStep(ctx, lease, w.RetryBase, errorOutput(stepErr))
+		retry, err := w.Store.FailStep(ctx, lease, stepErr, w.RetryBase, errorOutput(stepErr))
 		if err == nil {
 			slog.Warn("step failed", "run", run.ID, "err", stepErr, "retry", retry)
 		}

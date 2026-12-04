@@ -316,6 +316,47 @@ func TestRetries(t *testing.T) {
 	}
 }
 
+func explode(context.Context) (int, error) { panic("boom") }
+
+func TestPanickingStepFailsOnlyItsRun(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
+		"panics": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			return workflow.Step(wctx, "bad", explode)
+		},
+		"works": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			return workflow.Step(wctx, "good", func(context.Context) (int, error) { return 1, nil })
+		},
+	}}
+	// The panicking run is first in the queue, so the others need the worker to
+	// survive it.
+	want := []string{store.Failed, store.Completed, store.Completed}
+	var ids []string
+	for _, name := range []string{"panics", "works", "works"} {
+		id, err := st.CreateRun(ctx, name, json.RawMessage("null"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+
+	w.Run(ctx, true)
+
+	for i, id := range ids {
+		if run, err := st.GetRun(ctx, id); err != nil || run.Status != want[i] {
+			t.Errorf("run %d: got %+v, %v; want it %s", i, run, err, want[i])
+		}
+	}
+	var failures, withStack int
+	err := st.DB.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE payload->>'error' = 'panic: boom' AND payload->>'stack' LIKE '%worker.explode%')
+		FROM history_events WHERE run_id = $1 AND kind = 'step.failed'`, ids[0]).Scan(&failures, &withStack)
+	if err != nil || failures != queue.MaxAttempts || withStack != failures {
+		t.Errorf("%d failures in history, %d with the panic's stack, %v; want %d of each", failures, withStack, err, queue.MaxAttempts)
+	}
+}
+
 // TestResumeAfterKill runs a worker in a child process that kills itself after
 // step 2, then checks that this process resumes the run from step 3.
 func TestResumeAfterKill(t *testing.T) {
