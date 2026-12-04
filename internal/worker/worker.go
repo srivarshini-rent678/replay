@@ -134,7 +134,7 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	defer stop()
 	go w.heartbeat(runCtx, stop, lease)
 
-	wctx := workflow.NewContext(runCtx, journal{w, lease}, history)
+	wctx := workflow.NewContext(runCtx, run.ID, journal{w, lease}, history)
 	output, stack, err := wctx.Execute(fn, run.Input)
 	stopped := wctx.Err()
 	stop() // no heartbeat may run while the task is being finished
