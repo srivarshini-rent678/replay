@@ -31,6 +31,7 @@ type Journal interface {
 // the workflow's own goroutine.
 type Context struct {
 	context.Context
+	runID   string
 	journal Journal
 	history map[string]json.RawMessage // saved results by step ID
 	calls   int                        // steps called so far
@@ -39,8 +40,8 @@ type Context struct {
 
 // NewContext is called by the worker. history holds the results saved by
 // earlier executions of the run, by step ID.
-func NewContext(ctx context.Context, journal Journal, history map[string]json.RawMessage) *Context {
-	return &Context{Context: ctx, journal: journal, history: history}
+func NewContext(ctx context.Context, runID string, journal Journal, history map[string]json.RawMessage) *Context {
+	return &Context{Context: ctx, runID: runID, journal: journal, history: history}
 }
 
 // Err returns the error that stopped the run: a *StepError if a step failed,
@@ -74,17 +75,27 @@ type StepError struct {
 func (e *StepError) Error() string { return fmt.Sprintf("step %s: %v", e.StepID, e.Err) }
 func (e *StepError) Unwrap() error { return e.Err }
 
+type idempotencyKey struct{}
+
+// IdempotencyKey returns the key of the step that ctx was passed to. It is the
+// same every time the step runs, and different for every other step. Send it
+// with external calls, so that the other system can drop duplicates.
+func IdempotencyKey(ctx context.Context) string {
+	key, _ := ctx.Value(idempotencyKey{}).(string)
+	return key
+}
+
 // Step runs fn and saves its result, or returns the saved result if the step
 // already finished in an earlier execution. T must survive a round trip
 // through JSON.
 //
 // A crash after fn returns but before its result is saved makes fn run again,
-// so steps run at least once, not exactly once.
+// so steps run at least once, not exactly once. See IdempotencyKey.
 //
 // An error stops the run: every later Step returns the same error.
 func Step[T any](ctx *Context, name string, fn func(context.Context) (T, error)) (T, error) {
 	var result T
-	raw, err := ctx.step(name, func() (any, error) { return fn(ctx.Context) })
+	raw, err := ctx.step(name, func(stepCtx context.Context) (any, error) { return fn(stepCtx) })
 	if err != nil {
 		return result, err
 	}
@@ -96,7 +107,7 @@ func Step[T any](ctx *Context, name string, fn func(context.Context) (T, error))
 	return result, ctx.err
 }
 
-func (c *Context) step(name string, fn func() (any, error)) (json.RawMessage, error) {
+func (c *Context) step(name string, fn func(context.Context) (any, error)) (json.RawMessage, error) {
 	if err := c.Err(); err != nil {
 		return nil, err
 	}
@@ -118,7 +129,8 @@ func (c *Context) step(name string, fn func() (any, error)) (json.RawMessage, er
 	}
 
 	slog.Info("step running", "step", id)
-	result, stack, err := call(fn)
+	stepCtx := context.WithValue(c.Context, idempotencyKey{}, c.runID+":"+id)
+	result, stack, err := call(func() (any, error) { return fn(stepCtx) })
 	if err != nil {
 		if c.Context.Err() != nil {
 			c.err = fmt.Errorf("step %s interrupted: %w", id, err)
