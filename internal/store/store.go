@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/srivarshini-rent678/replay/internal/queue"
 )
 
 const (
@@ -30,9 +32,15 @@ type Run struct {
 // CreateRun adds a run for a worker to pick up and returns its ID.
 func (s Store) CreateRun(ctx context.Context, workflowType string, input json.RawMessage) (string, error) {
 	var id string
-	err := s.DB.QueryRow(ctx,
-		`INSERT INTO workflow_runs (type, input) VALUES ($1, $2) RETURNING id`,
-		workflowType, input).Scan(&id)
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx,
+			`INSERT INTO workflow_runs (type, input) VALUES ($1, $2) RETURNING id`,
+			workflowType, input).Scan(&id)
+		if err != nil {
+			return err
+		}
+		return queue.Enqueue(ctx, tx, id)
+	})
 	return id, err
 }
 
