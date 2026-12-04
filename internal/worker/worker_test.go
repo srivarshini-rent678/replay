@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/srivarshini-rent678/replay/internal/queue"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/migrations"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
@@ -56,6 +58,51 @@ func newStore(t *testing.T) (store.Store, string) {
 		t.Fatal(err)
 	}
 	return store.Store{DB: db}, url
+}
+
+func TestClaimsAreDistinct(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	const tasks = 50
+	for range tasks {
+		if _, err := st.CreateRun(ctx, "test", json.RawMessage("null")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var mu sync.Mutex
+	claims := map[string]int{}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				l, err := queue.Claim(ctx, st.DB, fmt.Sprint("worker-", i), time.Minute)
+				if err != nil {
+					t.Error(err)
+				}
+				// SKIP LOCKED may miss a task that another worker is claiming,
+				// but that worker then has it.
+				if l == nil || err != nil {
+					return
+				}
+				mu.Lock()
+				claims[l.RunID]++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if len(claims) != tasks {
+		t.Errorf("%d tasks claimed, want %d", len(claims), tasks)
+	}
+	for id, n := range claims {
+		if n != 1 {
+			t.Errorf("task of run %s claimed %d times", id, n)
+		}
+	}
 }
 
 func TestReplay(t *testing.T) {
