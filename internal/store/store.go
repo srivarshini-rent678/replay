@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -69,23 +70,40 @@ func (s Store) StepResults(ctx context.Context, runID string) (map[string]json.R
 // was already saved or the lease is lost.
 func (s Store) SaveStep(ctx context.Context, l queue.Lease, stepID string, result json.RawMessage) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		if err := l.Fence(ctx, tx); err != nil {
+		if err := l.ResetAttempts(ctx, tx); err != nil {
 			return err
 		}
 		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", result)
 	})
 }
 
+// FailStep records that the run's current step failed. The run is retried after
+// a backoff or, if the step has no attempts left, fails with the given output.
+func (s Store) FailStep(ctx context.Context, l queue.Lease, backoffBase time.Duration, output json.RawMessage) (retry bool, err error) {
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		retry, err = l.Retry(ctx, tx, backoffBase)
+		if err != nil || retry {
+			return err
+		}
+		return finishRun(ctx, tx, l, Failed, output)
+	})
+	return retry, err
+}
+
 // FinishRun sets the run's final status and output, and finishes its task.
 func (s Store) FinishRun(ctx context.Context, l queue.Lease, status string, output json.RawMessage) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		if err := l.Done(ctx, tx); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx,
-			`UPDATE workflow_runs SET status = $2, output = $3 WHERE id = $1`, l.RunID, status, output)
-		return err
+		return finishRun(ctx, tx, l, status, output)
 	})
+}
+
+func finishRun(ctx context.Context, tx pgx.Tx, l queue.Lease, status string, output json.RawMessage) error {
+	if err := l.Done(ctx, tx); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx,
+		`UPDATE workflow_runs SET status = $2, output = $3 WHERE id = $1`, l.RunID, status, output)
+	return err
 }
 
 func appendEvent(ctx context.Context, tx pgx.Tx, runID, stepID, kind string, payload json.RawMessage) error {

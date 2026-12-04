@@ -85,6 +85,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			Store:      st,
 			Workflows:  workflows,
 			Lease:      *lease,
+			RetryBase:  time.Second,
 			CrashAfter: os.Getenv("REPLAY_CRASH_AFTER"),
 		}
 		w.Run(ctx, *drain)

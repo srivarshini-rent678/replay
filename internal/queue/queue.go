@@ -4,6 +4,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -81,6 +82,42 @@ func (l Lease) Fence(ctx context.Context, tx pgx.Tx) error {
 // Extend makes the lease last for d from now.
 func (l Lease) Extend(ctx context.Context, db DB, d time.Duration) error {
 	return l.update(ctx, db, `lease_expires_at = now() + $3::interval`, d)
+}
+
+// ResetAttempts is a Fence that also starts the next step's attempts from zero.
+func (l Lease) ResetAttempts(ctx context.Context, tx pgx.Tx) error {
+	return l.update(ctx, tx, `attempts = 0`)
+}
+
+// Retry counts a failed attempt at the current step. If the step has attempts
+// left, the task goes back to pending after a backoff; otherwise Retry returns
+// false and the worker keeps the task.
+func (l Lease) Retry(ctx context.Context, tx pgx.Tx, base time.Duration) (bool, error) {
+	if err := l.update(ctx, tx, `attempts = attempts + 1`); err != nil {
+		return false, err
+	}
+	var attempts int
+	err := tx.QueryRow(ctx, `SELECT attempts FROM tasks WHERE id = $1`, l.TaskID).Scan(&attempts)
+	if err != nil || attempts >= MaxAttempts {
+		return false, err
+	}
+	return true, l.update(ctx, tx, `status = 'pending', run_at = now() + $3::interval`,
+		backoff(base, attempts))
+}
+
+// MaxAttempts is how many times a step may fail before its run fails.
+const MaxAttempts = 5
+
+const maxBackoff = time.Minute
+
+// backoff doubles base after each failed attempt, up to maxBackoff, and picks a
+// random delay up to that (full jitter), so failed runs don't retry in step.
+func backoff(base time.Duration, attempts int) time.Duration {
+	d := base
+	for i := 1; i < attempts && d < maxBackoff; i++ {
+		d *= 2
+	}
+	return time.Duration(rand.Int64N(int64(min(d, maxBackoff)) + 1))
 }
 
 // Done marks the task as finished for good.
