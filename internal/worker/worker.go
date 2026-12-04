@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"strings"
 
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
@@ -17,6 +19,10 @@ import (
 type Worker struct {
 	Store     store.Store
 	Workflows map[string]workflow.Func // by workflow type
+
+	// CrashAfter names a step. The worker kills its own process as soon as
+	// that step is saved. For crash tests and demos only.
+	CrashAfter string
 }
 
 // RunAll executes every unfinished run once, then returns.
@@ -53,7 +59,7 @@ func (w *Worker) Run(ctx context.Context, id string) error {
 	}
 	slog.Info("run started", "run", id, "type", run.Type, "steps_in_history", len(history))
 
-	wctx := workflow.NewContext(ctx, journal{w.Store, id}, history)
+	wctx := workflow.NewContext(ctx, journal{w.Store, id, w.CrashAfter}, history)
 	result, err := fn(wctx, run.Input)
 
 	// The error that stopped the run counts even if the workflow ignored it.
@@ -83,10 +89,31 @@ func (w *Worker) Run(ctx context.Context, id string) error {
 
 // journal saves the steps of one run.
 type journal struct {
-	store store.Store
-	runID string
+	store      store.Store
+	runID      string
+	crashAfter string
 }
 
 func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMessage) error {
-	return j.store.SaveStep(ctx, j.runID, stepID, result)
+	if err := j.store.SaveStep(ctx, j.runID, stepID, result); err != nil {
+		return err
+	}
+	if name := stepID[:strings.LastIndexByte(stepID, '#')]; name == j.crashAfter {
+		slog.Warn("crashing on purpose", "after_step", stepID)
+		kill()
+	}
+	return nil
+}
+
+// kill ends the process at once with SIGKILL (TerminateProcess on Windows), so
+// no deferred function or signal handler runs.
+func kill() {
+	p, err := os.FindProcess(os.Getpid())
+	if err == nil {
+		err = p.Kill()
+	}
+	if err != nil {
+		panic(err)
+	}
+	select {} // until the signal arrives
 }
