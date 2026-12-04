@@ -25,6 +25,8 @@ type Journal interface {
 	SaveStep(ctx context.Context, stepID string, result json.RawMessage) error
 	// StepReplayed records that a step returned its saved result.
 	StepReplayed(ctx context.Context, stepID string) error
+	// LLMCalled records that a step is about to call a language model.
+	LLMCalled(ctx context.Context, stepID string) error
 }
 
 // Context carries one execution of a run. Call its steps one at a time, from
@@ -35,13 +37,16 @@ type Context struct {
 	journal Journal
 	history map[string]json.RawMessage // saved results by step ID
 	calls   int                        // steps called so far
-	err     error                      // the error that stopped the run
+	stepID  string                     // the latest of them
+	llm     LLMConfig
+	tokens  int   // used by the run's LLM steps so far
+	err     error // the error that stopped the run
 }
 
 // NewContext is called by the worker. history holds the results saved by
 // earlier executions of the run, by step ID.
-func NewContext(ctx context.Context, runID string, journal Journal, history map[string]json.RawMessage) *Context {
-	return &Context{Context: ctx, runID: runID, journal: journal, history: history}
+func NewContext(ctx context.Context, runID string, journal Journal, history map[string]json.RawMessage, llm LLMConfig) *Context {
+	return &Context{Context: ctx, runID: runID, journal: journal, history: history, llm: llm}
 }
 
 // Err returns the error that stopped the run: a *StepError if a step failed,
@@ -113,6 +118,7 @@ func (c *Context) step(name string, fn func(context.Context) (any, error)) (json
 	}
 	c.calls++
 	id := fmt.Sprintf("%s#%d", name, c.calls)
+	c.stepID = id
 
 	if saved, ok := c.history[id]; ok {
 		slog.Info("step from history", "step", id)

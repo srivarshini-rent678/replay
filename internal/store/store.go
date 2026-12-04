@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -102,20 +103,35 @@ func (s Store) SaveStep(ctx context.Context, l queue.Lease, stepID string, resul
 
 // StepReplayed records that a worker took a step's result from history.
 func (s Store) StepReplayed(ctx context.Context, l queue.Lease, stepID string) error {
+	return s.record(ctx, l, stepID, "step.replayed")
+}
+
+// LLMCalled records a call to a language model, before it is made.
+func (s Store) LLMCalled(ctx context.Context, l queue.Lease, stepID string) error {
+	return s.record(ctx, l, stepID, "llm.called")
+}
+
+func (s Store) record(ctx context.Context, l queue.Lease, stepID, kind string) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := l.Fence(ctx, tx); err != nil {
 			return err
 		}
-		return appendEvent(ctx, tx, l.RunID, stepID, "step.replayed", nil)
+		return appendEvent(ctx, tx, l.RunID, stepID, kind, nil)
 	})
 }
 
 // FailStep records a failed attempt at a step. The run is retried after a
-// backoff or, if the step has no attempts left, fails with the given output.
+// backoff or fails with the given output, if the step has no attempts left or
+// went over the token budget.
 func (s Store) FailStep(ctx context.Context, l queue.Lease, failure *workflow.StepError, backoffBase time.Duration, output json.RawMessage) (retry bool, err error) {
 	payload := failurePayload(failure.Err, failure.Stack)
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		retry, err = l.Retry(ctx, tx, backoffBase)
+		var err error
+		if errors.Is(failure, workflow.ErrTokenBudget) {
+			err = l.Fence(ctx, tx)
+		} else {
+			retry, err = l.Retry(ctx, tx, backoffBase)
+		}
 		if err != nil {
 			return err
 		}

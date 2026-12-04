@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +20,7 @@ import (
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/internal/worker"
 	"github.com/srivarshini-rent678/replay/migrations"
+	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
 const usage = `usage: replay <command>
@@ -34,6 +36,8 @@ const usage = `usage: replay <command>
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
+LLM selects the language model: mock (default), or ollama with OLLAMA_MODEL.
+LLM_TOKEN_BUDGET is the most tokens a run may use (default: 10000).
 REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.
 REPLAY_PAUSE_BEFORE_WRITE=<duration> freezes the worker before its next history write.`
 
@@ -93,6 +97,11 @@ func run(ctx context.Context, cmd string, args []string) error {
 			}
 		}
 
+		llm, err := llmConfig()
+		if err != nil {
+			return err
+		}
+
 		slog.SetDefault(slog.Default().With("worker", *id))
 		w := worker.Worker{
 			ID:         *id,
@@ -100,6 +109,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			Workflows:  workflows,
 			Lease:      *lease,
 			RetryBase:  time.Second,
+			LLM:        llm,
 			CrashAfter: os.Getenv("REPLAY_CRASH_AFTER"),
 
 			PauseBeforeWrite: pause,
@@ -122,4 +132,26 @@ func run(ctx context.Context, cmd string, args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
+}
+
+func llmConfig() (workflow.LLMConfig, error) {
+	cfg := workflow.LLMConfig{Backend: workflow.MockLLM, TokenBudget: 10_000}
+	switch llm := os.Getenv("LLM"); llm {
+	case "", "mock":
+	case "ollama":
+		model := os.Getenv("OLLAMA_MODEL")
+		if model == "" {
+			return cfg, errors.New("LLM=ollama needs OLLAMA_MODEL")
+		}
+		cfg.Backend = workflow.Ollama("http://localhost:11434", model)
+	default:
+		return cfg, fmt.Errorf("unknown LLM %q: want mock or ollama", llm)
+	}
+	if v := os.Getenv("LLM_TOKEN_BUDGET"); v != "" {
+		var err error
+		if cfg.TokenBudget, err = strconv.Atoi(v); err != nil {
+			return cfg, fmt.Errorf("LLM_TOKEN_BUDGET: %w", err)
+		}
+	}
+	return cfg, nil
 }

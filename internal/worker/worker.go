@@ -27,6 +27,7 @@ type Worker struct {
 	Workflows map[string]workflow.Func // by workflow type
 	Lease     time.Duration            // how long a dead worker keeps its task
 	RetryBase time.Duration            // longest delay before a step's first retry
+	LLM       workflow.LLMConfig
 
 	// CrashAfter names a step. The worker kills its own process as soon as
 	// that step is saved. For crash tests and demos only.
@@ -134,7 +135,7 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	defer stop()
 	go w.heartbeat(runCtx, stop, lease)
 
-	wctx := workflow.NewContext(runCtx, run.ID, journal{w, lease}, history)
+	wctx := workflow.NewContext(runCtx, run.ID, journal{w, lease}, history, w.LLM)
 	output, stack, err := wctx.Execute(fn, run.Input)
 	stopped := wctx.Err()
 	stop() // no heartbeat may run while the task is being finished
@@ -194,6 +195,10 @@ func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMes
 func (j journal) StepReplayed(ctx context.Context, stepID string) error {
 	defer j.w.pause()()
 	return j.w.Store.StepReplayed(ctx, j.lease, stepID)
+}
+
+func (j journal) LLMCalled(ctx context.Context, stepID string) error {
+	return j.w.Store.LLMCalled(ctx, j.lease, stepID)
 }
 
 // pause sleeps once if PauseBeforeWrite is set. The caller writes to history
