@@ -3,14 +3,24 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"time"
 
+	"github.com/srivarshini-rent678/replay/examples/procurement"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
 var workflows = map[string]workflow.Func{
 	"three-step":      threeStep(0),
 	"three-step-slow": threeStep(time.Second),
+	"procurement":     procurement.New(mocksURL()),
+}
+
+func mocksURL() string {
+	if url := os.Getenv("MOCKS_URL"); url != "" {
+		return url
+	}
+	return "http://localhost:8090"
 }
 
 // threeStep is the smallest workflow that shows a run resuming: each step
