@@ -52,6 +52,18 @@ func (c *Context) Err() error {
 	return c.Context.Err()
 }
 
+// Execute is called by the worker. It runs the workflow and returns its encoded
+// output. If the workflow panics, it returns an error and the panic's stack.
+func (c *Context) Execute(fn Func, input json.RawMessage) (output json.RawMessage, stack string, err error) {
+	return call(func() (json.RawMessage, error) {
+		result, err := fn(c, input)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
+	})
+}
+
 // StepError reports that a step's function returned an error or panicked.
 type StepError struct {
 	StepID string
@@ -129,7 +141,7 @@ func (c *Context) step(name string, fn func() (any, error)) (json.RawMessage, er
 
 // call runs fn and turns a panic into an error, so that it cannot take down the
 // worker. A panic in a goroutine that fn starts cannot be caught here.
-func call(fn func() (any, error)) (result any, stack string, err error) {
+func call[T any](fn func() (T, error)) (result T, stack string, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			stack = string(debug.Stack())

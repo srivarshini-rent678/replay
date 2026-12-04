@@ -113,14 +113,7 @@ func (s Store) StepReplayed(ctx context.Context, l queue.Lease, stepID string) e
 // FailStep records a failed attempt at a step. The run is retried after a
 // backoff or, if the step has no attempts left, fails with the given output.
 func (s Store) FailStep(ctx context.Context, l queue.Lease, failure *workflow.StepError, backoffBase time.Duration, output json.RawMessage) (retry bool, err error) {
-	event := map[string]string{"error": failure.Err.Error()}
-	if failure.Stack != "" {
-		event["stack"] = failure.Stack
-	}
-	payload, err := json.Marshal(event)
-	if err != nil {
-		return false, err
-	}
+	payload := failurePayload(failure.Err, failure.Stack)
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		retry, err = l.Retry(ctx, tx, backoffBase)
 		if err != nil {
@@ -134,13 +127,34 @@ func (s Store) FailStep(ctx context.Context, l queue.Lease, failure *workflow.St
 	return retry, err
 }
 
-// FinishRun sets the run's final status and output, and finishes its task.
-func (s Store) FinishRun(ctx context.Context, l queue.Lease, status string, output json.RawMessage) error {
+// CompleteRun saves the output of a run that succeeded.
+func (s Store) CompleteRun(ctx context.Context, l queue.Lease, output json.RawMessage) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		return finishRun(ctx, tx, l, status, output)
+		return finishRun(ctx, tx, l, Completed, output)
 	})
 }
 
+// FailRun ends a run whose workflow function returned an error or panicked.
+// stack is empty unless it panicked.
+func (s Store) FailRun(ctx context.Context, l queue.Lease, failure error, stack string, output json.RawMessage) error {
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := finishRun(ctx, tx, l, Failed, output); err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, l.RunID, "", "workflow.failed", failurePayload(failure, stack))
+	})
+}
+
+func failurePayload(failure error, stack string) json.RawMessage {
+	event := map[string]string{"error": failure.Error()}
+	if stack != "" {
+		event["stack"] = stack
+	}
+	payload, _ := json.Marshal(event) // cannot fail
+	return payload
+}
+
+// finishRun sets the run's final status and output, and finishes its task.
 func finishRun(ctx context.Context, tx pgx.Tx, l queue.Lease, status string, output json.RawMessage) error {
 	if err := l.Done(ctx, tx); err != nil {
 		return err

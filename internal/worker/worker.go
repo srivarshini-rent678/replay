@@ -135,7 +135,7 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	go w.heartbeat(runCtx, stop, lease)
 
 	wctx := workflow.NewContext(runCtx, journal{w, lease}, history)
-	result, err := fn(wctx, run.Input)
+	output, stack, err := wctx.Execute(fn, run.Input)
 	stopped := wctx.Err()
 	stop() // no heartbeat may run while the task is being finished
 
@@ -152,16 +152,15 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 		return err
 	}
 
-	output, encodeErr := json.Marshal(result)
-	if err == nil {
-		err = encodeErr
-	}
 	status := store.Completed
 	if err != nil {
 		status = store.Failed
 		output = errorOutput(err)
+		err = w.Store.FailRun(ctx, lease, err, stack, output)
+	} else {
+		err = w.Store.CompleteRun(ctx, lease, output)
 	}
-	if err := w.Store.FinishRun(ctx, lease, status, output); err != nil {
+	if err != nil {
 		return err
 	}
 	slog.Info("run finished", "run", run.ID, "status", status, "output", string(output))
