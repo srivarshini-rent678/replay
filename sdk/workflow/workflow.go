@@ -1,0 +1,120 @@
+// Package workflow is the SDK for writing Replay workflows.
+//
+// A workflow is a Go function that does its work in steps. Each step's result
+// is saved, so when a run is replayed after a crash, finished steps return
+// their saved result instead of running again.
+//
+// Workflow code must be deterministic: given the same input and step results,
+// it must call the same steps in the same order. Anything that can vary (the
+// time, random numbers, network calls) belongs inside a step.
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+)
+
+// Func is a workflow. Its return value is saved as the run's output.
+type Func func(ctx *Context, input json.RawMessage) (any, error)
+
+// Journal saves step results durably.
+type Journal interface {
+	SaveStep(ctx context.Context, stepID string, result json.RawMessage) error
+}
+
+// Context carries one execution of a run. Call its steps one at a time, from
+// the workflow's own goroutine.
+type Context struct {
+	context.Context
+	journal Journal
+	history map[string]json.RawMessage // saved results by step ID
+	calls   int                        // steps called so far
+	err     error                      // the error that stopped the run
+}
+
+// NewContext is called by the worker. history holds the results saved by
+// earlier executions of the run, by step ID.
+func NewContext(ctx context.Context, journal Journal, history map[string]json.RawMessage) *Context {
+	return &Context{Context: ctx, journal: journal, history: history}
+}
+
+// Err returns the error that stopped the run: a *StepError if a step failed,
+// or any other error if the run was interrupted and should be replayed later.
+func (c *Context) Err() error {
+	if c.err != nil {
+		return c.err
+	}
+	return c.Context.Err()
+}
+
+// StepError reports that a step's function returned an error.
+type StepError struct {
+	StepID string
+	Err    error
+}
+
+func (e *StepError) Error() string { return fmt.Sprintf("step %s: %v", e.StepID, e.Err) }
+func (e *StepError) Unwrap() error { return e.Err }
+
+// Step runs fn and saves its result, or returns the saved result if the step
+// already finished in an earlier execution. T must survive a round trip
+// through JSON.
+//
+// A crash after fn returns but before its result is saved makes fn run again,
+// so steps run at least once, not exactly once.
+//
+// An error stops the run: every later Step returns the same error.
+func Step[T any](ctx *Context, name string, fn func(context.Context) (T, error)) (T, error) {
+	var result T
+	raw, err := ctx.step(name, func() (any, error) { return fn(ctx.Context) })
+	if err != nil {
+		return result, err
+	}
+	// Decode even when fn has just run, so that the workflow sees the same
+	// value now as it would on replay.
+	if err := json.Unmarshal(raw, &result); err != nil {
+		ctx.err = fmt.Errorf("decode result of step %s: %w", name, err)
+	}
+	return result, ctx.err
+}
+
+func (c *Context) step(name string, fn func() (any, error)) (json.RawMessage, error) {
+	if err := c.Err(); err != nil {
+		return nil, err
+	}
+	c.calls++
+	id := fmt.Sprintf("%s#%d", name, c.calls)
+
+	if saved, ok := c.history[id]; ok {
+		slog.Info("step from history", "step", id)
+		return saved, nil
+	}
+	// Steps finish in order, so the first len(history) calls must all be saved.
+	if c.calls <= len(c.history) {
+		c.err = fmt.Errorf("workflow is not deterministic: step %s is not in the run's history", id)
+		return nil, c.err
+	}
+
+	slog.Info("step running", "step", id)
+	result, err := fn()
+	if err != nil {
+		if c.Context.Err() != nil {
+			c.err = fmt.Errorf("step %s interrupted: %w", id, err)
+		} else {
+			c.err = &StepError{StepID: id, Err: err}
+		}
+		return nil, c.err
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		c.err = &StepError{StepID: id, Err: err}
+		return nil, c.err
+	}
+	if err := c.journal.SaveStep(c.Context, id, raw); err != nil {
+		c.err = fmt.Errorf("save step %s: %w", id, err)
+		return nil, c.err
+	}
+	return raw, nil
+}
