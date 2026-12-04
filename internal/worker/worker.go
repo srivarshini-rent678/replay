@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/srivarshini-rent678/replay/internal/queue"
@@ -30,6 +31,11 @@ type Worker struct {
 	// CrashAfter names a step. The worker kills its own process as soon as
 	// that step is saved. For crash tests and demos only.
 	CrashAfter string
+
+	// PauseBeforeWrite freezes the worker, heartbeat included, for this long
+	// before its next history write. For stale-lease tests only.
+	PauseBeforeWrite time.Duration
+	frozen           sync.Mutex // held while paused; heartbeats need it
 }
 
 // Run executes tasks until ctx is cancelled or, if drain is set, until every
@@ -93,7 +99,9 @@ func (w *Worker) heartbeat(ctx context.Context, stop func(), lease queue.Lease) 
 			return
 		case <-tick.C:
 		}
+		w.frozen.Lock()
 		err := lease.Extend(ctx, w.Store.DB, w.Lease)
+		w.frozen.Unlock()
 		if errors.Is(err, queue.ErrLeaseLost) {
 			stop()
 			return
@@ -173,6 +181,7 @@ type journal struct {
 }
 
 func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMessage) error {
+	defer j.w.pause()()
 	if err := j.w.Store.SaveStep(ctx, j.lease, stepID, result); err != nil {
 		return err
 	}
@@ -184,7 +193,22 @@ func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMes
 }
 
 func (j journal) StepReplayed(ctx context.Context, stepID string) error {
+	defer j.w.pause()()
 	return j.w.Store.StepReplayed(ctx, j.lease, stepID)
+}
+
+// pause sleeps once if PauseBeforeWrite is set. The caller writes to history
+// and then calls the returned function, which lets heartbeats continue.
+func (w *Worker) pause() (resume func()) {
+	d := w.PauseBeforeWrite
+	if d == 0 {
+		return func() {}
+	}
+	w.PauseBeforeWrite = 0
+	w.frozen.Lock()
+	slog.Warn("pausing on purpose", "for", d)
+	time.Sleep(d)
+	return w.frozen.Unlock
 }
 
 // kill ends the process at once with SIGKILL (TerminateProcess on Windows), so

@@ -216,6 +216,58 @@ func TestReplay(t *testing.T) {
 	}
 }
 
+// A worker freezes past its lease, and another takes over its run. When the
+// first one wakes up, while the second is still running the same step, its
+// write must be rejected.
+func TestStaleLeaseWriteIsRejected(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	staleRunning := make(chan struct{})
+	staleWrote := make(chan struct{})
+	var staleErr error
+	stale := Worker{ID: "stale", Store: st, Lease: lease, PauseBeforeWrite: 3 * lease, Workflows: map[string]workflow.Func{
+		"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			_, staleErr = workflow.Step(wctx, "step", func(context.Context) (string, error) {
+				close(staleRunning)
+				return "stale", nil
+			})
+			close(staleWrote)
+			return nil, staleErr
+		},
+	}}
+	fresh := Worker{ID: "fresh", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
+		"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			return workflow.Step(wctx, "step", func(context.Context) (string, error) {
+				<-staleWrote
+				return "fresh", nil
+			})
+		},
+	}}
+
+	staleCtx, stopStale := context.WithCancel(ctx)
+	staleStopped := make(chan struct{})
+	go func() {
+		stale.Run(staleCtx, true)
+		close(staleStopped)
+	}()
+	<-staleRunning
+	fresh.Run(ctx, true)
+	stopStale()
+	<-staleStopped
+
+	if !errors.Is(staleErr, queue.ErrLeaseLost) {
+		t.Errorf("stale write: got %v, want %v", staleErr, queue.ErrLeaseLost)
+	}
+	if run, err := st.GetRun(ctx, id); err != nil || string(run.Output) != `"fresh"` {
+		t.Errorf("got run %+v, %v; want the fresh worker's output", run, err)
+	}
+}
+
 func TestRetries(t *testing.T) {
 	st, _ := newStore(t)
 	ctx := context.Background()
