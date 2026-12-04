@@ -4,9 +4,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -19,7 +22,10 @@ const usage = `usage: replay <command>
 
   migrate        create or update the database schema
   start <type>   create a run of a workflow
-  worker         execute every unfinished run, then exit
+  worker         execute runs until interrupted
+                 -drain       exit once every run has finished
+                 -id name     worker name (default: host name and process ID)
+                 -lease 10s   how long a dead worker keeps its run
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
 REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.`
@@ -63,8 +69,26 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fmt.Println(id)
 		return nil
 	case "worker":
-		w := worker.Worker{Store: st, Workflows: workflows, CrashAfter: os.Getenv("REPLAY_CRASH_AFTER")}
-		return w.RunAll(ctx)
+		host, _ := os.Hostname()
+		fs := flag.NewFlagSet("worker", flag.ExitOnError)
+		drain := fs.Bool("drain", false, "")
+		id := fs.String("id", fmt.Sprintf("%s-%d", host, os.Getpid()), "")
+		lease := fs.Duration("lease", 10*time.Second, "")
+		fs.Parse(args)
+		if *lease < 100*time.Millisecond {
+			return fmt.Errorf("-lease must be at least 100ms")
+		}
+
+		slog.SetDefault(slog.Default().With("worker", *id))
+		w := worker.Worker{
+			ID:         *id,
+			Store:      st,
+			Workflows:  workflows,
+			Lease:      *lease,
+			CrashAfter: os.Getenv("REPLAY_CRASH_AFTER"),
+		}
+		w.Run(ctx, *drain)
+		return nil
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}

@@ -10,11 +10,11 @@ migrate: up
 	go run ./cmd/replay migrate
 
 worker:
-	go run ./cmd/replay worker
+	go run ./cmd/replay worker $(ARGS)
 
 # Kill a worker after step 2 of 3, then restart it. The first worker is meant
 # to fail, so make ignores its error.
 crash-m1: migrate
 	go run ./cmd/replay start three-step
-	-$(MAKE) --no-print-directory worker REPLAY_CRASH_AFTER=two
-	$(MAKE) --no-print-directory worker
+	-$(MAKE) --no-print-directory worker ARGS="-drain -lease 3s" REPLAY_CRASH_AFTER=two
+	$(MAKE) --no-print-directory worker ARGS="-drain -lease 3s"
