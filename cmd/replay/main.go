@@ -36,6 +36,7 @@ const usage = `usage: replay <command>
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
+MOCKS_URL is where procurement runs find the mocks (default: http://localhost:8090).
 LLM selects the language model: mock (default), or ollama with OLLAMA_MODEL.
 LLM_TOKEN_BUDGET is the most tokens a run may use (default: 10000).
 REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.
