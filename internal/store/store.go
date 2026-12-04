@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/srivarshini-rent678/replay/internal/queue"
+	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
 const (
@@ -109,12 +110,23 @@ func (s Store) StepReplayed(ctx context.Context, l queue.Lease, stepID string) e
 	})
 }
 
-// FailStep records that the run's current step failed. The run is retried after
-// a backoff or, if the step has no attempts left, fails with the given output.
-func (s Store) FailStep(ctx context.Context, l queue.Lease, backoffBase time.Duration, output json.RawMessage) (retry bool, err error) {
+// FailStep records a failed attempt at a step. The run is retried after a
+// backoff or, if the step has no attempts left, fails with the given output.
+func (s Store) FailStep(ctx context.Context, l queue.Lease, failure *workflow.StepError, backoffBase time.Duration, output json.RawMessage) (retry bool, err error) {
+	event := map[string]string{"error": failure.Err.Error()}
+	if failure.Stack != "" {
+		event["stack"] = failure.Stack
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return false, err
+	}
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		retry, err = l.Retry(ctx, tx, backoffBase)
-		if err != nil || retry {
+		if err != nil {
+			return err
+		}
+		if err := appendEvent(ctx, tx, l.RunID, failure.StepID, "step.failed", payload); err != nil || retry {
 			return err
 		}
 		return finishRun(ctx, tx, l, Failed, output)

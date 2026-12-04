@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 )
 
 // Func is a workflow. Its return value is saved as the run's output.
@@ -51,10 +52,11 @@ func (c *Context) Err() error {
 	return c.Context.Err()
 }
 
-// StepError reports that a step's function returned an error.
+// StepError reports that a step's function returned an error or panicked.
 type StepError struct {
 	StepID string
 	Err    error
+	Stack  string // where the step panicked, if it did
 }
 
 func (e *StepError) Error() string { return fmt.Sprintf("step %s: %v", e.StepID, e.Err) }
@@ -104,12 +106,12 @@ func (c *Context) step(name string, fn func() (any, error)) (json.RawMessage, er
 	}
 
 	slog.Info("step running", "step", id)
-	result, err := fn()
+	result, stack, err := call(fn)
 	if err != nil {
 		if c.Context.Err() != nil {
 			c.err = fmt.Errorf("step %s interrupted: %w", id, err)
 		} else {
-			c.err = &StepError{StepID: id, Err: err}
+			c.err = &StepError{StepID: id, Err: err, Stack: stack}
 		}
 		return nil, c.err
 	}
@@ -123,4 +125,17 @@ func (c *Context) step(name string, fn func() (any, error)) (json.RawMessage, er
 		return nil, c.err
 	}
 	return raw, nil
+}
+
+// call runs fn and turns a panic into an error, so that it cannot take down the
+// worker. A panic in a goroutine that fn starts cannot be caught here.
+func call(fn func() (any, error)) (result any, stack string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			stack = string(debug.Stack())
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	result, err = fn()
+	return result, "", err
 }
