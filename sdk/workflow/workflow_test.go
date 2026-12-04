@@ -14,6 +14,8 @@ func (j memJournal) SaveStep(_ context.Context, id string, result json.RawMessag
 	return nil
 }
 
+func (memJournal) StepReplayed(context.Context, string) error { return nil }
+
 func value(v int) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { return v, nil }
 }

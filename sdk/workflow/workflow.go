@@ -19,9 +19,11 @@ import (
 // Func is a workflow. Its return value is saved as the run's output.
 type Func func(ctx *Context, input json.RawMessage) (any, error)
 
-// Journal saves step results durably.
+// Journal writes the run's history.
 type Journal interface {
 	SaveStep(ctx context.Context, stepID string, result json.RawMessage) error
+	// StepReplayed records that a step returned its saved result.
+	StepReplayed(ctx context.Context, stepID string) error
 }
 
 // Context carries one execution of a run. Call its steps one at a time, from
@@ -89,6 +91,10 @@ func (c *Context) step(name string, fn func() (any, error)) (json.RawMessage, er
 
 	if saved, ok := c.history[id]; ok {
 		slog.Info("step from history", "step", id)
+		if err := c.journal.StepReplayed(c.Context, id); err != nil {
+			c.err = fmt.Errorf("record replay of step %s: %w", id, err)
+			return nil, c.err
+		}
 		return saved, nil
 	}
 	// Steps finish in order, so the first len(history) calls must all be saved.
