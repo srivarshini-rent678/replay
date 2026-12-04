@@ -14,7 +14,7 @@ CREATE TABLE history_events (
     seq        bigint NOT NULL,
     step_id    text NOT NULL,
     kind       text NOT NULL,
-    payload    jsonb,
+    payload    json, -- not jsonb: replay needs the exact text back
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (run_id, seq),
     UNIQUE (run_id, step_id, kind)

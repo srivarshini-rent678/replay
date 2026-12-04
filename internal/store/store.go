@@ -70,7 +70,7 @@ func (s Store) StepResults(ctx context.Context, runID string) (map[string]json.R
 func (s Store) SaveStep(ctx context.Context, runID, stepID string, result json.RawMessage) error {
 	_, err := s.DB.Exec(ctx, `
 		INSERT INTO history_events (run_id, seq, step_id, kind, payload)
-		SELECT $1::uuid, coalesce(max(seq), 0) + 1, $2::text, 'step.completed', $3::jsonb
+		SELECT $1::uuid, coalesce(max(seq), 0) + 1, $2::text, 'step.completed', $3::json
 		FROM history_events WHERE run_id = $1::uuid`,
 		runID, stepID, result)
 	return err
