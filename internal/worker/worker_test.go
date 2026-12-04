@@ -357,6 +357,43 @@ func TestPanickingStepFailsOnlyItsRun(t *testing.T) {
 	}
 }
 
+func TestPanickingWorkflowFailsWithoutRetry(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	calls := 0
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
+		"panics": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			calls++
+			return explode(wctx)
+		},
+		"works": func(*workflow.Context, json.RawMessage) (any, error) { return 1, nil },
+	}}
+	panics, err := st.CreateRun(ctx, "panics", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	works, err := st.CreateRun(ctx, "works", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w.Run(ctx, true)
+
+	if run, err := st.GetRun(ctx, panics); err != nil || run.Status != store.Failed || calls != 1 {
+		t.Errorf("got run %+v, %v after %d calls; want it failed after 1", run, err, calls)
+	}
+	if run, err := st.GetRun(ctx, works); err != nil || run.Status != store.Completed {
+		t.Errorf("next run: got %+v, %v; want it completed", run, err)
+	}
+	var message, stack string
+	err = st.DB.QueryRow(ctx, `
+		SELECT payload->>'error', payload->>'stack'
+		FROM history_events WHERE run_id = $1 AND kind = 'workflow.failed'`, panics).Scan(&message, &stack)
+	if err != nil || message != "panic: boom" || !strings.Contains(stack, "worker.explode") {
+		t.Errorf("got %q, %v in history; want the panic with its stack: %s", message, err, stack)
+	}
+}
+
 // TestResumeAfterKill runs a worker in a child process that kills itself after
 // step 2, then checks that this process resumes the run from step 3.
 func TestResumeAfterKill(t *testing.T) {
