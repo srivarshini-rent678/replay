@@ -16,12 +16,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/srivarshini-rent678/replay/internal/queue"
 	"github.com/srivarshini-rent678/replay/internal/store"
-	"github.com/srivarshini-rent678/replay/migrations"
+	"github.com/srivarshini-rent678/replay/internal/storetest"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
@@ -29,45 +27,8 @@ import (
 // that a slow CI machine does not miss heartbeats.
 const lease = 2 * time.Second
 
-// newStore starts an empty PostgreSQL and returns a store and its URL.
-func newStore(t *testing.T) (store.Store, string) {
-	t.Helper()
-	ctx := context.Background()
-	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "postgres:16-alpine",
-			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
-			ExposedPorts: []string{"5432/tcp"},
-			// The server restarts once while the image initialises.
-			WaitingFor: wait.ForAll(
-				wait.ForLog("ready to accept connections").WithOccurrence(2),
-				wait.ForListeningPort("5432/tcp"),
-			).WithDeadline(2 * time.Minute),
-		},
-		Started: true,
-	})
-	testcontainers.CleanupContainer(t, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr, err := c.PortEndpoint(ctx, "5432/tcp", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url := fmt.Sprintf("postgres://postgres:test@%s/postgres", addr)
-	db, err := pgxpool.New(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(db.Close)
-	if err := migrations.Run(ctx, db); err != nil {
-		t.Fatal(err)
-	}
-	return store.Store{DB: db}, url
-}
-
 func TestClaimsAreDistinct(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx := context.Background()
 	const tasks = 50
 	for range tasks {
@@ -114,7 +75,7 @@ func TestClaimsAreDistinct(t *testing.T) {
 // Several workers share a queue, and one step outlives its lease. Heartbeats
 // must keep every step from running twice.
 func TestWorkersShareQueue(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx := context.Background()
 	var mu sync.Mutex
 	ran := map[string]int{}
@@ -160,7 +121,7 @@ func TestWorkersShareQueue(t *testing.T) {
 }
 
 func TestReplay(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx, interrupt := context.WithCancel(context.Background())
 	defer interrupt()
 
@@ -220,7 +181,7 @@ func TestReplay(t *testing.T) {
 // first one wakes up, while the second is still running the same step, its
 // write must be rejected.
 func TestStaleLeaseWriteIsRejected(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx := context.Background()
 	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
 	if err != nil {
@@ -269,7 +230,7 @@ func TestStaleLeaseWriteIsRejected(t *testing.T) {
 }
 
 func TestRetries(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx := context.Background()
 	calls := map[string]int{}
 	// failing returns a step that fails the given number of times.
@@ -317,7 +278,7 @@ func TestRetries(t *testing.T) {
 }
 
 func TestTokenBudget(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx := context.Background()
 	calls := 0
 	w := Worker{ID: "worker", Store: st, Lease: lease,
@@ -354,7 +315,7 @@ func TestTokenBudget(t *testing.T) {
 func explode(context.Context) (int, error) { panic("boom") }
 
 func TestPanickingStepFailsOnlyItsRun(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx := context.Background()
 	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
 		"panics": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
@@ -393,7 +354,7 @@ func TestPanickingStepFailsOnlyItsRun(t *testing.T) {
 }
 
 func TestPanickingWorkflowFailsWithoutRetry(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.New(t)
 	ctx := context.Background()
 	calls := 0
 	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
@@ -459,7 +420,7 @@ func TestResumeAfterKill(t *testing.T) {
 		t.Fatal("child worker survived")
 	}
 
-	st, url := newStore(t)
+	st, url := storetest.New(t)
 	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
 	if err != nil {
 		t.Fatal(err)

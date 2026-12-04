@@ -88,3 +88,14 @@ func forceKill(pid int) error {
 	}
 	return nil
 }
+
+// llmCalls counts the real calls, not the replies taken from history.
+func llmCalls(history []store.Event) int {
+	n := 0
+	for _, e := range history {
+		if e.Kind == "llm.called" {
+			n++
+		}
+	}
+	return n
+}

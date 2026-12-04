@@ -90,6 +90,21 @@ func (s Store) StepResults(ctx context.Context, runID string) (map[string]json.R
 	return results, err
 }
 
+// Event is one entry in a run's history.
+type Event struct {
+	Seq     int64
+	StepID  string // empty if the event is about the whole run
+	Kind    string
+	Payload json.RawMessage
+}
+
+// History returns the run's events, oldest first.
+func (s Store) History(ctx context.Context, runID string) ([]Event, error) {
+	rows, _ := s.DB.Query(ctx,
+		`SELECT seq, step_id, kind, payload FROM history_events WHERE run_id = $1 ORDER BY seq`, runID)
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Event])
+}
+
 // SaveStep appends a finished step to the run's history. It fails if the step
 // was already saved or the lease is lost.
 func (s Store) SaveStep(ctx context.Context, l queue.Lease, stepID string, result json.RawMessage) error {
