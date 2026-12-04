@@ -32,7 +32,7 @@ func Mocks() http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /quotes", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, []Quote{{"Acme", 920_000}, {"Globex", 875_000}, {"Initech", 990_000}})
+		writeJSON(w, http.StatusOK, []Quote{{"Acme", 920_000}, {"Initech", 990_000}, {"Globex", 875_000}})
 	})
 	mux.HandleFunc("POST /orders", func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
