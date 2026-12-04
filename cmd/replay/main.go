@@ -21,7 +21,8 @@ const usage = `usage: replay <command>
   start <type>   create a run of a workflow
   worker         execute every unfinished run, then exit
 
-DATABASE_URL selects the database (default: the one in docker-compose.yml).`
+DATABASE_URL selects the database (default: the one in docker-compose.yml).
+REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -62,7 +63,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fmt.Println(id)
 		return nil
 	case "worker":
-		w := worker.Worker{Store: st, Workflows: workflows}
+		w := worker.Worker{Store: st, Workflows: workflows, CrashAfter: os.Getenv("REPLAY_CRASH_AFTER")}
 		return w.RunAll(ctx)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)

@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,5 +138,61 @@ func TestFailedStepFailsRun(t *testing.T) {
 	}
 	if run, err := st.GetRun(ctx, id); err != nil || run.Status != store.Failed {
 		t.Errorf("got run %+v, %v; want it failed", run, err)
+	}
+}
+
+// TestResumeAfterKill runs a worker in a child process that kills itself after
+// step 2, then checks that this process resumes the run from step 3.
+func TestResumeAfterKill(t *testing.T) {
+	var ran []string
+	workflows := map[string]workflow.Func{
+		"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			for _, name := range []string{"one", "two", "three"} {
+				_, err := workflow.Step(wctx, name, func(context.Context) (int, error) {
+					ran = append(ran, name)
+					return 0, nil
+				})
+				if err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
+		},
+	}
+	ctx := context.Background()
+
+	if url := os.Getenv("REPLAY_TEST_CHILD_DB"); url != "" {
+		db, err := pgxpool.New(ctx, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := Worker{Store: store.Store{DB: db}, Workflows: workflows, CrashAfter: "two"}
+		t.Fatalf("child worker survived: %v", w.RunAll(ctx))
+	}
+
+	st, url := newStore(t)
+	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestResumeAfterKill$")
+	child.Env = append(os.Environ(), "REPLAY_TEST_CHILD_DB="+url)
+	out, err := child.CombinedOutput()
+	if err == nil || strings.Contains(string(out), "survived") {
+		t.Fatalf("child was not killed: %v: %s", err, out)
+	}
+	if saved, err := st.StepResults(ctx, id); err != nil || len(saved) != 2 {
+		t.Fatalf("after the kill: %d steps saved, %v; want 2: %s", len(saved), err, out)
+	}
+
+	w := Worker{Store: st, Workflows: workflows}
+	if err := w.RunAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(ran) != 1 || ran[0] != "three" {
+		t.Errorf("steps run after restart: %v; want only three", ran)
+	}
+	if run, err := st.GetRun(ctx, id); err != nil || run.Status != store.Completed {
+		t.Errorf("got run %+v, %v; want it completed", run, err)
 	}
 }
