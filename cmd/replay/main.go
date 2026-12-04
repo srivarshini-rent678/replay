@@ -4,15 +4,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/srivarshini-rent678/replay/examples/procurement"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/internal/worker"
 	"github.com/srivarshini-rent678/replay/migrations"
@@ -26,6 +29,8 @@ const usage = `usage: replay <command>
                  -drain       exit once every run has finished
                  -id name     worker name (default: host name and process ID)
                  -lease 10s   how long a dead worker keeps its run
+  mocks          serve the quotes service and ERP used by the procurement example
+                 -addr localhost:8090
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
@@ -100,6 +105,17 @@ func run(ctx context.Context, cmd string, args []string) error {
 			PauseBeforeWrite: pause,
 		}
 		w.Run(ctx, *drain)
+		return nil
+	case "mocks":
+		fs := flag.NewFlagSet("mocks", flag.ExitOnError)
+		addr := fs.String("addr", "localhost:8090", "")
+		fs.Parse(args)
+		srv := http.Server{Addr: *addr, Handler: procurement.Mocks()}
+		context.AfterFunc(ctx, func() { srv.Close() })
+		slog.Info("serving mocks", "addr", *addr)
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 		return nil
 	case "crash-m2":
 		return crashM2(ctx, st)
