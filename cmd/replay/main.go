@@ -34,6 +34,7 @@ const usage = `usage: replay <command>
   mocks          serve the quotes service and ERP used by the procurement example
                  -addr localhost:8090
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
+  crash-demo     demo: kill a procurement run after its LLM step, then finish it
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
 MOCKS_URL is where procurement runs find the mocks (default: http://localhost:8090).
@@ -130,6 +131,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return nil
 	case "crash-m2":
 		return crashM2(ctx, st)
+	case "crash-demo":
+		return crashDemo(ctx, st)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}

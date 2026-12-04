@@ -1,4 +1,4 @@
-.PHONY: up test migrate worker crash-m1 crash-m2
+.PHONY: up test migrate worker crash-m1 crash-m2 crash-demo
 
 up:
 	docker compose up -d --wait
@@ -22,3 +22,7 @@ crash-m1: migrate
 # Kill one of two workers in the middle of a run; the other one finishes it.
 crash-m2: migrate
 	go run ./cmd/replay crash-m2
+
+# Kill a worker after the LLM step of a procurement run; another one finishes it.
+crash-demo: migrate
+	go run ./cmd/replay crash-demo
