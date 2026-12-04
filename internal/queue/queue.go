@@ -70,6 +70,14 @@ func (l Lease) update(ctx context.Context, db DB, set string, args ...any) error
 	return err
 }
 
+// Fence locks the task and fails with ErrLeaseLost if the lease is no longer
+// valid. Run it first in the transaction of every history write: a stale
+// worker's write then rolls back, and nobody can claim the task until a valid
+// one commits.
+func (l Lease) Fence(ctx context.Context, tx pgx.Tx) error {
+	return l.update(ctx, tx, `fencing_token = fencing_token`)
+}
+
 // Extend makes the lease last for d from now.
 func (l Lease) Extend(ctx context.Context, db DB, d time.Duration) error {
 	return l.update(ctx, db, `lease_expires_at = now() + $3::interval`, d)
