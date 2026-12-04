@@ -1,4 +1,4 @@
-.PHONY: up test migrate worker crash-m1
+.PHONY: up test migrate worker crash-m1 crash-m2
 
 up:
 	docker compose up -d --wait
@@ -18,3 +18,7 @@ crash-m1: migrate
 	go run ./cmd/replay start three-step
 	-$(MAKE) --no-print-directory worker ARGS="-drain -lease 3s" REPLAY_CRASH_AFTER=two
 	$(MAKE) --no-print-directory worker ARGS="-drain -lease 3s"
+
+# Kill one of two workers in the middle of a run; the other one finishes it.
+crash-m2: migrate
+	go run ./cmd/replay crash-m2
