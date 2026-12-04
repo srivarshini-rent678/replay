@@ -28,7 +28,8 @@ const usage = `usage: replay <command>
                  -lease 10s   how long a dead worker keeps its run
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
-REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.`
+REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.
+REPLAY_PAUSE_BEFORE_WRITE=<duration> freezes the worker before its next history write.`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -79,6 +80,13 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return fmt.Errorf("-lease must be at least 100ms")
 		}
 
+		var pause time.Duration
+		if v := os.Getenv("REPLAY_PAUSE_BEFORE_WRITE"); v != "" {
+			if pause, err = time.ParseDuration(v); err != nil {
+				return fmt.Errorf("REPLAY_PAUSE_BEFORE_WRITE: %w", err)
+			}
+		}
+
 		slog.SetDefault(slog.Default().With("worker", *id))
 		w := worker.Worker{
 			ID:         *id,
@@ -87,6 +95,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 			Lease:      *lease,
 			RetryBase:  time.Second,
 			CrashAfter: os.Getenv("REPLAY_CRASH_AFTER"),
+
+			PauseBeforeWrite: pause,
 		}
 		w.Run(ctx, *drain)
 		return nil
