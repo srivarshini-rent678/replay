@@ -28,10 +28,13 @@ type LLMReply struct {
 // ErrTokenBudget fails a step, and with it the run, without a retry.
 var ErrTokenBudget = errors.New("token budget exceeded")
 
-// LLM is a Step that asks a language model. A run that needs more tokens than
-// its budget fails. The budget counts the replies that were saved or exceeded
-// it, not those lost in a crash.
-func LLM(ctx *Context, name, prompt string) (string, error) {
+// LLM is a Step that asks a language model. If check is not nil, it validates
+// the reply: an error from it fails the step, which is retried with a new call.
+//
+// A run that needs more tokens than its budget fails. The budget counts the
+// replies that were saved or exceeded it, not those that check rejected or
+// that were lost in a crash.
+func LLM(ctx *Context, name, prompt string, check func(reply string) error) (string, error) {
 	reply, err := Step(ctx, name, func(stepCtx context.Context) (LLMReply, error) {
 		budget := ctx.llm.TokenBudget
 		if ctx.tokens >= budget {
@@ -47,17 +50,23 @@ func LLM(ctx *Context, name, prompt string) (string, error) {
 		if used := ctx.tokens + reply.Tokens; used > budget {
 			return LLMReply{}, fmt.Errorf("%w: %d used, budget is %d", ErrTokenBudget, used, budget)
 		}
+		if check != nil {
+			if err := check(reply.Text); err != nil {
+				return LLMReply{}, err
+			}
+		}
 		return reply, nil
 	})
 	ctx.tokens += reply.Tokens
 	return reply.Text, err
 }
 
-// Ollama asks a model served by Ollama at the given URL.
+// Ollama asks a model served by Ollama at the given URL, and makes it reply
+// with a JSON value.
 func Ollama(url, model string) LLMBackend {
 	client := http.Client{Timeout: 5 * time.Minute} // the first call loads the model
 	return func(ctx context.Context, prompt string) (LLMReply, error) {
-		body, err := json.Marshal(map[string]any{"model": model, "prompt": prompt, "stream": false})
+		body, err := json.Marshal(map[string]any{"model": model, "prompt": prompt, "format": "json", "stream": false})
 		if err != nil {
 			return LLMReply{}, err
 		}
