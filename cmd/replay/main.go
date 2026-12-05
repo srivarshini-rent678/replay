@@ -12,12 +12,15 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/srivarshini-rent678/replay/examples/procurement"
 	"github.com/srivarshini-rent678/replay/internal/api"
+	"github.com/srivarshini-rent678/replay/internal/outbox"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/internal/tracing"
 	"github.com/srivarshini-rent678/replay/internal/worker"
@@ -52,6 +55,8 @@ MOCKS_URL is where procurement runs find the mocks (default: http://localhost:80
 LLM selects the language model: mock (default; picks the cheapest quote) or
 ollama (with OLLAMA_MODEL).
 LLM_TOKEN_BUDGET is the most tokens a run may use (default: 10000).
+Workers publish events to Kafka (Redpanda) at KAFKA_BROKERS, a comma-separated
+list (default: localhost:9092); KAFKA_BROKERS=none turns publishing off.
 Workers send traces to Jaeger at localhost:4318, or to OTEL_EXPORTER_OTLP_ENDPOINT;
 OTEL_TRACES_EXPORTER=none turns tracing off.
 REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.
@@ -182,7 +187,36 @@ func run(ctx context.Context, cmd string, args []string) error {
 
 			PauseBeforeWrite: pause,
 		}
+
+		brokers := kafkaBrokers()
+		if brokers == nil {
+			w.Run(ctx, *drain)
+			return nil
+		}
+		client, err := kgo.NewClient(kgo.SeedBrokers(brokers...))
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		relay := outbox.Relay{DB: db, Client: client}
+		relayCtx, stopRelay := context.WithCancel(ctx)
+		relayDone := make(chan struct{})
+		go func() {
+			relay.Run(relayCtx)
+			close(relayDone)
+		}()
+
 		w.Run(ctx, *drain)
+		stopRelay()
+		<-relayDone
+		if *drain {
+			// Publish the events of the runs this worker finished.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := relay.Flush(ctx); err != nil {
+				return fmt.Errorf("publish events: %w", err)
+			}
+		}
 		return nil
 	case "server":
 		fs := flag.NewFlagSet("server", flag.ExitOnError)
@@ -200,6 +234,18 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return crashDemo(ctx, st)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
+	}
+}
+
+// kafkaBrokers returns the brokers in KAFKA_BROKERS, or nil if it is "none".
+func kafkaBrokers() []string {
+	switch v := os.Getenv("KAFKA_BROKERS"); v {
+	case "":
+		return []string{"localhost:9092"}
+	case "none":
+		return nil
+	default:
+		return strings.Split(v, ",")
 	}
 }
 
