@@ -85,8 +85,13 @@ func TestCrashDemoRun(t *testing.T) {
 		return string(body)
 	}
 
-	if list := get("/ui"); !strings.Contains(list, id) {
+	list := get("/ui")
+	if !strings.Contains(list, id) {
 		t.Errorf("/ui does not list run %s", id)
+	}
+	// worker-2 replays the LLM step twice: after the crash, and after the approval.
+	if !strings.Contains(list, "LLM calls avoided by replay 2") {
+		t.Errorf("the summary does not count the 2 LLM calls avoided by replay")
 	}
 	page := get("/ui/runs/" + id)
 	svg := page[strings.Index(page, "<svg"):strings.Index(page, "</svg>")]
@@ -102,8 +107,7 @@ func TestCrashDemoRun(t *testing.T) {
 			t.Errorf("the strip has no %q:\n%s", want, svg)
 		}
 	}
-	// worker-2 replays the LLM step twice: after the crash, and after the approval.
-	if !strings.Contains(page, "2 LLM calls not repeated") {
-		t.Errorf("the header does not count the 2 LLM calls that were not repeated")
+	if want := "llm_pick_vendor: 1 call, served from history 2×"; !strings.Contains(page, want) {
+		t.Errorf("the header does not say %q", want)
 	}
 }

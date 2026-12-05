@@ -54,7 +54,7 @@ type lease struct {
 	Events []store.Event
 }
 
-func (l lease) label() string { return fmt.Sprintf("%s · token %d", l.Worker, l.Token) }
+func (l lease) label() string     { return fmt.Sprintf("%s · token %d", l.Worker, l.Token) }
 func (l lease) last() store.Event { return l.Events[len(l.Events)-1] }
 
 // lost reports whether the lease ended without handing the run back: its
@@ -118,26 +118,42 @@ func splitLeases(history []store.Event) []lease {
 	return leases
 }
 
-// saved says what replay saved: LLM calls and steps taken from history.
+// saved says what replay saved: for each LLM step, how often the model was
+// called and how often the step was served from history; then how many steps
+// came from history in all.
 func saved(history []store.Event) string {
-	called := map[string]bool{}
+	var llmSteps []string // in the order of their first call
+	calls := map[string]int{}
+	names := map[string]int{} // LLM steps by name, to tell repeated names apart
 	for _, e := range history {
 		if e.Kind == "llm.called" {
-			called[e.StepID] = true
+			if calls[e.StepID] == 0 {
+				llmSteps = append(llmSteps, e.StepID)
+				name, _, _ := strings.Cut(e.StepID, "#")
+				names[name]++
+			}
+			calls[e.StepID]++
 		}
 	}
-	var llm, steps int
+	replayed := map[string]int{}
+	steps := 0
 	for _, e := range history {
 		if e.Kind == "step.replayed" {
+			replayed[e.StepID]++
 			steps++
-			if called[e.StepID] {
-				llm++
-			}
 		}
 	}
 	var parts []string
-	if llm > 0 {
-		parts = append(parts, plural(llm, "LLM call", "LLM calls")+" not repeated")
+	for _, id := range llmSteps {
+		label, _, _ := strings.Cut(id, "#")
+		if names[label] > 1 {
+			label = id
+		}
+		part := label + ": " + plural(calls[id], "call", "calls")
+		if n := replayed[id]; n > 0 {
+			part += fmt.Sprintf(", served from history %d×", n)
+		}
+		parts = append(parts, part)
 	}
 	if steps > 0 {
 		parts = append(parts, plural(steps, "step", "steps")+" from history")
