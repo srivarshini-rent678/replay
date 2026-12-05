@@ -38,7 +38,8 @@ const usage = `usage: replay <command>
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
 MOCKS_URL is where procurement runs find the mocks (default: http://localhost:8090).
-LLM selects the language model: mock (default), or ollama with OLLAMA_MODEL.
+LLM selects the language model: mock (default; picks the cheapest quote) or
+ollama (with OLLAMA_MODEL).
 LLM_TOKEN_BUDGET is the most tokens a run may use (default: 10000).
 REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.
 REPLAY_PAUSE_BEFORE_WRITE=<duration> freezes the worker before its next history write.`
@@ -139,7 +140,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 }
 
 func llmConfig() (workflow.LLMConfig, error) {
-	cfg := workflow.LLMConfig{Backend: workflow.MockLLM, TokenBudget: 10_000}
+	cfg := workflow.LLMConfig{Backend: procurement.MockLLM, TokenBudget: 10_000}
 	switch llm := os.Getenv("LLM"); llm {
 	case "", "mock":
 	case "ollama":
