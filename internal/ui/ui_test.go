@@ -1,0 +1,109 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/srivarshini-rent678/replay/examples/procurement"
+	"github.com/srivarshini-rent678/replay/internal/store"
+	"github.com/srivarshini-rent678/replay/internal/storetest"
+	"github.com/srivarshini-rent678/replay/internal/worker"
+	"github.com/srivarshini-rent678/replay/sdk/workflow"
+)
+
+func procurementWorker(id string, st store.Store, mocksURL string) worker.Worker {
+	return worker.Worker{
+		ID: id, Store: st, Lease: 2 * time.Second,
+		Workflows: map[string]workflow.Func{"procurement": procurement.New(mocksURL)},
+		LLM:       workflow.LLMConfig{Backend: procurement.MockLLM, TokenBudget: 10_000},
+	}
+}
+
+// The crash demo, as a test: worker-1 is killed after the LLM step, worker-2
+// replays the run, it waits for approval, and then finishes. Both pages of the
+// viewer show it, and the run's strip has the seam and the replayed steps.
+func TestCrashDemoRun(t *testing.T) {
+	ctx := context.Background()
+	if url := os.Getenv("REPLAY_TEST_CHILD_DB"); url != "" {
+		db, err := pgxpool.New(ctx, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := procurementWorker("worker-1", store.Store{DB: db}, os.Getenv("REPLAY_TEST_MOCKS"))
+		w.CrashAfter = "llm_pick_vendor"
+		w.Run(ctx, true)
+		t.Fatal("worker-1 survived")
+	}
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+
+	st, url := storetest.New(t)
+	mocks := httptest.NewServer(procurement.Mocks())
+	defer mocks.Close()
+	id, err := st.CreateRun(ctx, "procurement", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	child := exec.Command(os.Args[0], "-test.run=^TestCrashDemoRun$")
+	child.Env = append(os.Environ(), "REPLAY_TEST_CHILD_DB="+url, "REPLAY_TEST_MOCKS="+mocks.URL)
+	if out, err := child.CombinedOutput(); err == nil || strings.Contains(string(out), "survived") {
+		t.Fatalf("worker-1 was not killed: %v: %s", err, out)
+	}
+	w := procurementWorker("worker-2", st, mocks.URL)
+	w.Run(ctx, true) // until the run waits for approval
+	if err := st.SendSignal(ctx, id, "approval", json.RawMessage("true")); err != nil {
+		t.Fatal(err)
+	}
+	w.Run(ctx, true)
+	if run, err := st.GetRun(ctx, id); err != nil || run.Status != store.Completed {
+		t.Fatalf("got run %+v, %v; want it completed", run, err)
+	}
+
+	srv := httptest.NewServer(Handler(st))
+	defer srv.Close()
+	get := func(path string) string {
+		t.Helper()
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: %s: %s", path, resp.Status, body)
+		}
+		return string(body)
+	}
+
+	if list := get("/ui"); !strings.Contains(list, id) {
+		t.Errorf("/ui does not list run %s", id)
+	}
+	page := get("/ui/runs/" + id)
+	svg := page[strings.Index(page, "<svg"):strings.Index(page, "</svg>")]
+	for _, want := range []string{
+		`class="seam"`,
+		"recovered in",
+		`class="bar hollow"`,
+		"llm_pick_vendor · from history",
+		"worker-1 · token 1",
+		"worker-2 · token 2",
+	} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("the strip has no %q:\n%s", want, svg)
+		}
+	}
+	// worker-2 replays the LLM step twice: after the crash, and after the approval.
+	if !strings.Contains(page, "2 LLM calls not repeated") {
+		t.Errorf("the header does not count the 2 LLM calls that were not repeated")
+	}
+}
