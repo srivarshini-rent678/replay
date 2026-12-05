@@ -524,3 +524,59 @@ func TestSleepReleasesWorker(t *testing.T) {
 		t.Errorf("got history %q, %v; want %q", kinds, err, want)
 	}
 }
+
+// A run that waits for a signal holds no worker and does not keep a draining
+// worker busy. A signal sent before the run waits is kept for it.
+func TestSignals(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
+		"double": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			n, err := workflow.WaitForSignal[int](wctx, "number")
+			return 2 * n, err
+		},
+	}}
+	later, err := st.CreateRun(ctx, "double", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	early, err := st.CreateRun(ctx, "double", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SendSignal(ctx, early, "number", json.RawMessage("1")); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Run(ctx, true) // returns while one run waits
+	if run, err := st.GetRun(ctx, early); err != nil || string(run.Output) != "2" {
+		t.Errorf("signal sent early: got run %+v, %v; want output 2", run, err)
+	}
+	var status string
+	if err := st.DB.QueryRow(ctx, `SELECT status FROM tasks WHERE run_id = $1`, later).Scan(&status); err != nil || status != "waiting" {
+		t.Fatalf("task of the waiting run is %q, %v; want waiting", status, err)
+	}
+	if err := st.SendSignal(ctx, later, "other", json.RawMessage("5")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB.QueryRow(ctx, `SELECT status FROM tasks WHERE run_id = $1`, later).Scan(&status); err != nil || status != "waiting" {
+		t.Fatalf("after another signal, the task is %q, %v; want waiting", status, err)
+	}
+	if err := st.SendSignal(ctx, later, "number", json.RawMessage("21")); err != nil {
+		t.Fatal(err)
+	}
+	w.Run(ctx, true)
+	if run, err := st.GetRun(ctx, later); err != nil || string(run.Output) != "42" {
+		t.Errorf("signal sent while waiting: got run %+v, %v; want output 42", run, err)
+	}
+
+	for id, want := range map[string]error{
+		later:                                  store.ErrFinished,
+		"00000000-0000-0000-0000-000000000000": store.ErrNotFound,
+		"not-a-uuid":                           store.ErrNotFound,
+	} {
+		if err := st.SendSignal(ctx, id, "number", nil); !errors.Is(err, want) {
+			t.Errorf("signal to %s: got %v, want %v", id, err, want)
+		}
+	}
+}

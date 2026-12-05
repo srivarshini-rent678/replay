@@ -120,9 +120,23 @@ func backoff(base time.Duration, attempts int) time.Duration {
 	return time.Duration(rand.Int64N(int64(min(d, maxBackoff)) + 1))
 }
 
-// Wait releases the task until WakeTimers returns it to the queue.
-func (l Lease) Wait(ctx context.Context, db DB) error {
-	return l.update(ctx, db, `status = 'waiting'`)
+// Wait releases the task until the named signal arrives (see WakeSignal) or,
+// if signal is empty, until the run's timer is due (see WakeTimers).
+func (l Lease) Wait(ctx context.Context, db DB, signal string) error {
+	return l.update(ctx, db, `status = 'waiting', wait_signal = nullif($3, '')`, signal)
+}
+
+// Requeue releases the task, ready to be claimed again.
+func (l Lease) Requeue(ctx context.Context, db DB) error {
+	return l.update(ctx, db, `status = 'pending', run_at = now()`)
+}
+
+// WakeSignal returns the run's task to the queue if it waits for the signal.
+func WakeSignal(ctx context.Context, db DB, runID, signal string) error {
+	_, err := db.Exec(ctx, `
+		UPDATE tasks SET status = 'pending', run_at = now(), wait_signal = NULL
+		WHERE run_id = $1 AND status = 'waiting' AND wait_signal = $2`, runID, signal)
+	return err
 }
 
 // WakeTimers returns the waiting tasks whose timer is due to the queue, and
@@ -130,7 +144,7 @@ func (l Lease) Wait(ctx context.Context, db DB) error {
 func WakeTimers(ctx context.Context, db DB) (int64, error) {
 	tag, err := db.Exec(ctx, `
 		UPDATE tasks SET status = 'pending', run_at = now()
-		WHERE status = 'waiting' AND run_id IN (
+		WHERE status = 'waiting' AND wait_signal IS NULL AND run_id IN (
 			SELECT run_id FROM timers WHERE fired_at IS NULL AND due_at <= now()
 		)`)
 	return tag.RowsAffected(), err
@@ -153,9 +167,14 @@ func Reap(ctx context.Context, db DB) (int64, error) {
 	return tag.RowsAffected(), err
 }
 
-// Empty reports whether every task is done. A sleeping run's task is not.
-func Empty(ctx context.Context, db DB) (bool, error) {
-	var empty bool
-	err := db.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM tasks WHERE status <> 'done')`).Scan(&empty)
-	return empty, err
+// Idle reports whether every task is done or waits for a signal. Until a
+// signal is sent, no worker has anything to do.
+func Idle(ctx context.Context, db DB) (bool, error) {
+	var idle bool
+	err := db.QueryRow(ctx, `
+		SELECT NOT EXISTS (
+			SELECT FROM tasks
+			WHERE status IN ('pending', 'leased') OR (status = 'waiting' AND wait_signal IS NULL)
+		)`).Scan(&idle)
+	return idle, err
 }

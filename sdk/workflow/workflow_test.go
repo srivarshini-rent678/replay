@@ -18,6 +18,16 @@ func (j memJournal) SaveStep(_ context.Context, id string, result json.RawMessag
 func (memJournal) StepReplayed(context.Context, string) error { return nil }
 func (memJournal) LLMCalled(context.Context, string) error    { return nil }
 
+// ReceiveSignal takes a payload saved under "signal:<name>".
+func (j memJournal) ReceiveSignal(_ context.Context, id, name string) (json.RawMessage, bool, error) {
+	payload, ok := j["signal:"+name]
+	if ok {
+		delete(j, "signal:"+name)
+		j[id] = payload
+	}
+	return payload, ok, nil
+}
+
 // Sleep fires timers of zero length at once, and no others.
 func (j memJournal) Sleep(_ context.Context, id string, d time.Duration) (time.Time, bool, error) {
 	if d > 0 {
@@ -110,4 +120,22 @@ type noSleep struct{ memJournal }
 
 func (noSleep) Sleep(context.Context, string, time.Duration) (time.Time, bool, error) {
 	panic("timer started again")
+}
+
+func TestWaitForSignal(t *testing.T) {
+	saved := memJournal{}
+	ctx := NewContext(context.Background(), "run", saved, nil, LLMConfig{})
+	_, err := WaitForSignal[int](ctx, "go")
+	var waiting *Waiting
+	if !errors.As(err, &waiting) || waiting.StepID != "wait_for_go#1" || waiting.Signal != "go" {
+		t.Fatalf("got %v, want the run to wait for signal go", err)
+	}
+
+	saved["signal:go"] = json.RawMessage("7")
+	for _, history := range []map[string]json.RawMessage{nil, saved} { // then replay
+		ctx := NewContext(context.Background(), "run", saved, history, LLMConfig{})
+		if got, err := WaitForSignal[int](ctx, "go"); got != 7 || err != nil {
+			t.Errorf("got %d, %v; want 7", got, err)
+		}
+	}
 }

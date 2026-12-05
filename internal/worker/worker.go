@@ -40,7 +40,7 @@ type Worker struct {
 }
 
 // Run executes tasks until ctx is cancelled or, if drain is set, until every
-// task is done.
+// run has finished or waits for a signal.
 func (w *Worker) Run(ctx context.Context, drain bool) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -57,8 +57,8 @@ func (w *Worker) Run(ctx context.Context, drain bool) {
 			continue
 		}
 		if err == nil && drain {
-			var empty bool
-			if empty, err = queue.Empty(ctx, w.Store.DB); empty {
+			var idle bool
+			if idle, err = queue.Idle(ctx, w.Store.DB); idle {
 				return
 			}
 		}
@@ -220,6 +220,14 @@ func (j journal) Sleep(ctx context.Context, stepID string, d time.Duration) (tim
 		j.completed(stepID)
 	}
 	return due, fired, err
+}
+
+func (j journal) ReceiveSignal(ctx context.Context, stepID, name string) (json.RawMessage, bool, error) {
+	payload, ok, err := j.w.Store.ReceiveSignal(ctx, j.lease, stepID, name)
+	if ok && err == nil {
+		j.completed(stepID)
+	}
+	return payload, ok, err
 }
 
 // completed is called once a step is saved.

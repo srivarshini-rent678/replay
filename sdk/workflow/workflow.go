@@ -32,6 +32,10 @@ type Journal interface {
 	// before, and returns when it is due. If it is due, Sleep completes the step
 	// and returns fired.
 	Sleep(ctx context.Context, stepID string, d time.Duration) (due time.Time, fired bool, err error)
+	// ReceiveSignal takes the oldest signal with the given name that no step
+	// has received, and saves its payload as the step's result. It returns
+	// false if there is none.
+	ReceiveSignal(ctx context.Context, stepID, name string) (payload json.RawMessage, ok bool, err error)
 }
 
 // Context carries one execution of a run. Call its steps one at a time, from
