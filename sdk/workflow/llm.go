@@ -31,13 +31,17 @@ var ErrTokenBudget = errors.New("token budget exceeded")
 // LLM is a Step that asks a language model. If check is not nil, it validates
 // the reply: an error from it fails the step, which is retried with a new call.
 //
-// A run that needs more tokens than its budget fails. The budget counts the
-// replies that were saved or exceeded it, not those that check rejected or
-// that were lost in a crash.
+// A run that needs more tokens than its budget fails. The budget counts every
+// reply the run has had, including those that check rejected, from the
+// run's history.
 func LLM(ctx *Context, name, prompt string, check func(reply string) error) (string, error) {
 	reply, err := Step(ctx, name, func(stepCtx context.Context) (LLMReply, error) {
 		budget := ctx.llm.TokenBudget
-		if ctx.tokens >= budget {
+		used, err := ctx.journal.TokensUsed(stepCtx)
+		if err != nil {
+			return LLMReply{}, fmt.Errorf("read tokens used: %w", err)
+		}
+		if used >= budget {
 			return LLMReply{}, fmt.Errorf("%w: all %d tokens used", ErrTokenBudget, budget)
 		}
 		if err := ctx.journal.LLMCalled(stepCtx, ctx.stepID); err != nil {
@@ -47,7 +51,10 @@ func LLM(ctx *Context, name, prompt string, check func(reply string) error) (str
 		if err != nil {
 			return LLMReply{}, err
 		}
-		if used := ctx.tokens + reply.Tokens; used > budget {
+		if used, err = ctx.journal.LLMReplied(stepCtx, ctx.stepID, reply.Tokens); err != nil {
+			return LLMReply{}, fmt.Errorf("record LLM reply: %w", err)
+		}
+		if used > budget {
 			return LLMReply{}, fmt.Errorf("%w: %d used, budget is %d", ErrTokenBudget, used, budget)
 		}
 		if check != nil {
@@ -57,7 +64,6 @@ func LLM(ctx *Context, name, prompt string, check func(reply string) error) (str
 		}
 		return reply, nil
 	})
-	ctx.tokens += reply.Tokens
 	return reply.Text, err
 }
 

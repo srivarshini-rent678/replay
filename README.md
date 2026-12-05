@@ -58,9 +58,8 @@ for approval.
 - Steps run at least once, not exactly once. If a worker dies after a step has
   done its work but before the result is saved, the step runs again. Purchase
   orders are not duplicated, because the ERP drops repeated idempotency keys. An
-  LLM call in that position is made twice, and the token budget counts only the
-  second.
-- The token budget does not count LLM replies that were rejected as invalid.
+  LLM call in that position is made twice. The token budget counts both replies,
+  unless the worker dies before the first reply's tokens are saved.
 - Workflow code must be deterministic, and must not change while a run is in
   progress.
 - Panics in goroutines started by a step are not caught and crash the worker.

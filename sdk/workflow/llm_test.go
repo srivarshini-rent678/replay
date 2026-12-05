@@ -36,7 +36,7 @@ func TestLLMCheckRejectsReply(t *testing.T) {
 	if !errors.As(err, &stepErr) || !errors.Is(err, invalid) || errors.Is(err, ErrTokenBudget) {
 		t.Errorf("got %v, want a step error that can be retried", err)
 	}
-	if len(saved) != 0 {
-		t.Errorf("rejected reply was saved: %v", saved)
+	if _, ok := saved["ask#1"]; ok {
+		t.Errorf("rejected reply was saved: %s", saved["ask#1"])
 	}
 }

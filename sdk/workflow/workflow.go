@@ -28,6 +28,11 @@ type Journal interface {
 	StepReplayed(ctx context.Context, stepID string) error
 	// LLMCalled records that a step is about to call a language model.
 	LLMCalled(ctx context.Context, stepID string) error
+	// LLMReplied records the tokens of a reply, before the reply is checked,
+	// and returns the tokens the run has used in all.
+	LLMReplied(ctx context.Context, stepID string, tokens int) (used int, err error)
+	// TokensUsed returns the tokens the run's LLM replies have used so far.
+	TokensUsed(ctx context.Context) (int, error)
 	// Sleep starts the step's timer, due d from now, unless it was started
 	// before, and returns when it is due. If it is due, Sleep completes the step
 	// and returns fired.
@@ -48,7 +53,6 @@ type Context struct {
 	calls   int                        // steps called so far
 	stepID  string                     // the latest of them
 	llm     LLMConfig
-	tokens  int   // used by the run's LLM steps so far
 	err     error // the error that stopped the run
 }
 
