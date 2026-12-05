@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/srivarshini-rent678/replay/examples/procurement"
+	"github.com/srivarshini-rent678/replay/internal/api"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/internal/storetest"
 )
@@ -138,5 +140,67 @@ func TestCrashBeforeOrderIsSaved(t *testing.T) {
 	finishAfterCrash(t, st, id, dbURL, srv.URL)
 	if n := posts.Load(); n != 2 {
 		t.Errorf("the ERP got %d order requests, want 2", n)
+	}
+}
+
+// A run waits for approval, and its worker is killed while it waits. After the
+// approval, a new worker finishes the run with one order and one LLM call.
+func TestApprovalSurvivesWorkerRestart(t *testing.T) {
+	st, dbURL := storetest.New(t)
+	mocks := httptest.NewServer(procurement.Mocks())
+	defer mocks.Close()
+	apiSrv := httptest.NewServer(api.Handler(st, workflowTypes()))
+	defer apiSrv.Close()
+	c := client{apiSrv.URL}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	id, err := c.start(ctx, "procurement", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := workerCmd(dbURL, mocks.URL)
+	first.Args = []string{os.Args[0], "worker", "-lease", "2s"} // with -drain, it would exit once the run waits
+	var out strings.Builder
+	first.Stdout, first.Stderr = &out, &out
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	run, err := waitFor(ctx, c, id, func(r runDetails) bool { return r.WaitingFor != "" || r.Status != store.Running })
+	first.Process.Kill()
+	first.Wait()
+	if err != nil || run.WaitingFor != "signal:approval" {
+		t.Fatalf("got run %+v, %v; want it waiting for approval: %s", run.Run, err, out.String())
+	}
+
+	if err := c.signal(ctx, id, "approval"); err != nil {
+		t.Fatal(err)
+	}
+	finishAfterCrash(t, st, id, dbURL, mocks.URL)
+
+	history, err := st.History(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	for _, e := range history {
+		events = append(events, strings.TrimSpace(e.Kind+" "+e.StepID))
+	}
+	// The wait, then the new worker replaying the LLM step, receiving the
+	// approval and ordering.
+	want := []string{
+		"run.waiting wait_for_approval#3",
+		"lease.acquired",
+		"step.replayed llm_pick_vendor#2",
+		"step.completed wait_for_approval#3",
+		"step.completed create_po#4",
+	}
+	rest := events
+	for _, w := range want {
+		i := slices.Index(rest, w)
+		if i < 0 {
+			t.Fatalf("history %q does not have %q in order %q", events, w, want)
+		}
+		rest = rest[i+1:]
 	}
 }
