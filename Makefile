@@ -1,4 +1,4 @@
-.PHONY: up test migrate worker crash-m1 crash-m2 crash-demo
+.PHONY: up test migrate worker server mocks demo crash-m2 crash-demo
 
 up:
 	docker compose up -d --wait
@@ -12,12 +12,16 @@ migrate: up
 worker:
 	go run ./cmd/replay worker $(ARGS)
 
-# Kill a worker after step 2 of 3, then restart it. The first worker is meant
-# to fail, so make ignores its error.
-crash-m1: migrate
-	go run ./cmd/replay start three-step
-	-$(MAKE) --no-print-directory worker ARGS="-drain -lease 3s" REPLAY_CRASH_AFTER=two
-	$(MAKE) --no-print-directory worker ARGS="-drain -lease 3s"
+server:
+	go run ./cmd/replay server $(ARGS)
+
+mocks:
+	go run ./cmd/replay mocks $(ARGS)
+
+# Run a procurement run from start to end through the HTTP API, approving it
+# when it asks.
+demo: migrate
+	go run ./cmd/replay demo
 
 # Kill one of two workers in the middle of a run; the other one finishes it.
 crash-m2: migrate

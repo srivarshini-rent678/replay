@@ -27,8 +27,7 @@ import (
 const usage = `usage: replay <command>
 
   migrate        create or update the database schema
-  start <type>   create a run of a workflow
-  worker         execute runs until interrupted
+  worker        execute runs until interrupted
                  -drain       exit once every run has finished or waits for a signal
                  -id name     worker name (default: host name and process ID)
                  -lease 10s   how long a dead worker keeps its run
@@ -36,8 +35,16 @@ const usage = `usage: replay <command>
                  -addr localhost:8080
   mocks          serve the quotes service and ERP used by the procurement example
                  -addr localhost:8090
+  demo           demo: run procurement from start to end, approving it
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
   crash-demo     demo: kill a procurement run after its LLM step, then finish it
+
+These commands call the HTTP API at REPLAY_API (default: http://localhost:8080):
+
+  start <workflow> [-input file]   start a run; the file holds its JSON input
+  list                             list the latest runs
+  show <run>                       show a run and its history
+  signal <run> <name>              send a signal to a run, such as approval
 
 DATABASE_URL selects the database (default: the one in docker-compose.yml).
 MOCKS_URL is where procurement runs find the mocks (default: http://localhost:8090).
@@ -76,15 +83,57 @@ func run(ctx context.Context, cmd string, args []string) error {
 	case "migrate":
 		return migrations.Run(ctx, db)
 	case "start":
-		if len(args) != 1 || workflows[args[0]] == nil {
-			return fmt.Errorf("start needs a known workflow type\n%s", usage)
+		// The flag may come before or after the workflow.
+		fs := flag.NewFlagSet("start", flag.ExitOnError)
+		inputFile := fs.String("input", "", "")
+		fs.Parse(args)
+		if fs.NArg() == 0 {
+			return fmt.Errorf("start needs a workflow\n%s", usage)
 		}
-		id, err := st.CreateRun(ctx, args[0], json.RawMessage("null"))
+		name := fs.Arg(0)
+		fs.Parse(fs.Args()[1:])
+		if fs.NArg() > 0 {
+			return fmt.Errorf("start takes one workflow\n%s", usage)
+		}
+		input := json.RawMessage("null")
+		if *inputFile != "" {
+			if input, err = os.ReadFile(*inputFile); err != nil {
+				return err
+			}
+			if !json.Valid(input) {
+				return fmt.Errorf("%s is not valid JSON", *inputFile)
+			}
+		}
+		id, err := newClient().start(ctx, name, input)
 		if err != nil {
 			return err
 		}
 		fmt.Println(id)
 		return nil
+	case "list":
+		runs, err := newClient().list(ctx)
+		if err != nil {
+			return err
+		}
+		printRuns(runs)
+		return nil
+	case "show":
+		if len(args) != 1 {
+			return fmt.Errorf("show needs a run ID\n%s", usage)
+		}
+		run, err := newClient().show(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		printRun(run)
+		return nil
+	case "signal":
+		if len(args) != 2 {
+			return fmt.Errorf("signal needs a run ID and a signal name\n%s", usage)
+		}
+		return newClient().signal(ctx, args[0], args[1])
+	case "demo":
+		return demo(ctx, st)
 	case "worker":
 		host, _ := os.Hostname()
 		fs := flag.NewFlagSet("worker", flag.ExitOnError)

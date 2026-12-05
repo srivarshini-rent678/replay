@@ -3,7 +3,8 @@
 A durable execution engine in Go: a small version of what Temporal does. A
 workflow is a sequence of steps, and each step's result is saved to PostgreSQL.
 If a worker crashes, another one replays the run's history and continues from
-the last finished step.
+the last finished step. A run can also sleep or wait for a signal, such as an
+approval, without holding a worker.
 
 ## Quick start
 
@@ -11,24 +12,45 @@ You need Go 1.23+, Docker and make. No accounts or API keys.
 
 ```sh
 make up          # start PostgreSQL (and Redpanda and Jaeger, not used yet)
+make demo
 make crash-demo
 ```
 
-The demo runs a [procurement workflow](examples/procurement/workflow.go): get
+Both demos run a [procurement workflow](examples/procurement/workflow.go): get
 quotes, let an LLM pick a vendor, wait for a manager's approval, create a
-purchase order. The demo approves the run in advance. The first worker is
-killed right after the LLM step. A second worker takes over and finishes the
-run. At the end, the demo prints the run's history, the number of purchase
-orders and the number of LLM calls. Both numbers should be 1.
+purchase order.
 
-The LLM is a mock by default. To use a local model in [Ollama](https://ollama.com):
+- `make demo` starts a run through the HTTP API, waits until the run asks for
+  approval, sends the approval signal, and shows the finished run.
+- `make crash-demo` approves the run in advance and kills the first worker right
+  after the LLM step. A second worker takes over and finishes the run.
+
+Each demo prints the run's history, the number of purchase orders and the number
+of LLM calls. Both numbers should be 1.
+
+The LLM is a mock by default, which picks the cheapest quote. To use a local
+model in [Ollama](https://ollama.com):
 
 ```sh
 LLM=ollama OLLAMA_MODEL=<model> make crash-demo
 ```
 
-`go run ./cmd/replay` lists the other commands. `make test` runs the tests,
-which need Docker; they include a crash after each step of the workflow.
+## Running it yourself
+
+```sh
+make migrate
+make server      # the HTTP API, on localhost:8080
+make mocks       # the quotes service and ERP, on localhost:8090
+make worker
+go run ./cmd/replay start procurement
+go run ./cmd/replay list
+go run ./cmd/replay signal <run> approval
+go run ./cmd/replay show <run>
+```
+
+Run each long-running command in its own terminal. `go run ./cmd/replay` lists
+every command. `make test` runs the tests, which need Docker; they include a
+crash after each step of the workflow.
 
 ## Known limits
 
@@ -37,6 +59,7 @@ which need Docker; they include a crash after each step of the workflow.
   orders are not duplicated, because the ERP drops repeated idempotency keys. An
   LLM call in that position is made twice, and the token budget counts only the
   second.
+- The token budget does not count LLM replies that were rejected as invalid.
 - Workflow code must be deterministic, and must not change while a run is in
   progress.
 - Panics in goroutines started by a step are not caught and crash the worker.
