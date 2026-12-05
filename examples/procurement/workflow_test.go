@@ -18,3 +18,15 @@ func TestMockLLMPicksLowestPrice(t *testing.T) {
 		}
 	}
 }
+
+func TestPickedRejectsInvalidReplies(t *testing.T) {
+	quotes := []Quote{{"Acme", 1}, {"Globex", 2}}
+	for _, reply := range []string{`Acme`, `{"vendor": "Nobody"}`, `{}`, `{"vendor": "Acme or Globex"}`, `["Acme"]`} {
+		if q, err := picked(quotes, reply); err == nil {
+			t.Errorf("reply %s: got %v, want an error", reply, q)
+		}
+	}
+	if q, err := picked(quotes, `{"vendor": " globex "}`); err != nil || q.Vendor != "Globex" {
+		t.Errorf("got %v, %v; want Globex", q, err)
+	}
+}

@@ -288,10 +288,10 @@ func TestTokenBudget(t *testing.T) {
 		}},
 		Workflows: map[string]workflow.Func{
 			"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
-				if _, err := workflow.LLM(wctx, "ask", "within the budget"); err != nil {
+				if _, err := workflow.LLM(wctx, "ask", "within the budget", nil); err != nil {
 					return nil, err
 				}
-				return workflow.LLM(wctx, "ask", "over the budget")
+				return workflow.LLM(wctx, "ask", "over the budget", nil)
 			},
 		}}
 	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))

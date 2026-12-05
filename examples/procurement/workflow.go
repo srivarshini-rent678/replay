@@ -28,14 +28,16 @@ func New(url string) workflow.Func {
 			return nil, err
 		}
 
-		reply, err := workflow.LLM(ctx, "llm_pick_vendor", prompt(quotes))
+		// An invalid reply fails the step, so it is never saved, and the step
+		// is retried.
+		reply, err := workflow.LLM(ctx, "llm_pick_vendor", prompt(quotes), func(reply string) error {
+			_, err := picked(quotes, reply)
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
-		quote, err := picked(quotes, reply)
-		if err != nil {
-			return nil, err
-		}
+		quote, _ := picked(quotes, reply)
 
 		// TODO(milestone 4): wait for a manager's approval.
 
@@ -50,7 +52,7 @@ const quotesPrefix = "Quotes: "
 func prompt(quotes []Quote) string {
 	list, _ := json.Marshal(quotes) // cannot fail
 	return "Pick the vendor with the best offer for 10 laptops. Prices are in cents.\n" +
-		"Reply with the vendor's name and nothing else.\n" +
+		"Reply with JSON of the form {\"vendor\": \"<name>\"}, using a vendor name from the quotes.\n" +
 		quotesPrefix + string(list)
 }
 
@@ -72,24 +74,26 @@ func MockLLM(_ context.Context, prompt string) (workflow.LLMReply, error) {
 	best := slices.MinFunc(quotes, func(a, b Quote) int {
 		return cmp.Or(cmp.Compare(a.PriceCents, b.PriceCents), strings.Compare(a.Vendor, b.Vendor))
 	})
+	reply, _ := json.Marshal(map[string]string{"vendor": best.Vendor}) // cannot fail
 	return workflow.LLMReply{
-		Text:   best.Vendor,
-		Tokens: len(strings.Fields(prompt)) + 1,
+		Text:   string(reply),
+		Tokens: len(strings.Fields(prompt)) + len(strings.Fields(string(reply))),
 	}, nil
 }
 
-// picked returns the quote of the vendor that the reply names.
+// picked returns the quote of the vendor that the reply names. The reply must
+// be {"vendor": "<name>"}.
 func picked(quotes []Quote, reply string) (Quote, error) {
-	var found []Quote
+	var choice struct{ Vendor string }
+	if err := json.Unmarshal([]byte(reply), &choice); err != nil {
+		return Quote{}, fmt.Errorf("the LLM's reply is not a JSON object: %q", reply)
+	}
 	for _, q := range quotes {
-		if strings.Contains(strings.ToLower(reply), strings.ToLower(q.Vendor)) {
-			found = append(found, q)
+		if strings.EqualFold(strings.TrimSpace(choice.Vendor), q.Vendor) {
+			return q, nil
 		}
 	}
-	if len(found) != 1 {
-		return Quote{}, fmt.Errorf("the LLM's reply must name one vendor, got %q", reply)
-	}
-	return found[0], nil
+	return Quote{}, fmt.Errorf("the LLM's reply names no vendor from the quotes: %q", reply)
 }
 
 var client = http.Client{Timeout: 10 * time.Second}
