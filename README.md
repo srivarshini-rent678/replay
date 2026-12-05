@@ -47,7 +47,9 @@ ID. `make events` prints them all.
   leases that marks where one was lost.
 - **A run**: its replay strip, one lane per lease, with solid bars for steps
   that ran, outlined bars for steps taken from history and a vermilion seam
-  where a worker was lost; below it, every history event, with details on
+  where a worker was lost. The strip has two views: Sequence (the default)
+  gives every step the same width, with its duration under it; Time sizes
+  steps by how long they took. Below it, every history event, with details on
   click.
 
 Pages refresh themselves every 2 seconds while a run is active.
