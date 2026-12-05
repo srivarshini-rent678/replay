@@ -35,3 +35,33 @@ document.addEventListener("keydown", (event) => {
   const row = event.target.closest && event.target.closest(".journal tr[data-seq]");
   if (row && event.key === "Enter") show(row.dataset.seq);
 });
+
+// While the run (or, on the runs page, any run) is active, the page fetches
+// itself every 2s and swaps in the new content. Polling stops once it is over.
+const pollInterval = 2000;
+
+async function refresh() {
+  try {
+    const response = await fetch(location.href, { headers: { Accept: "text/html" } });
+    if (!response.ok) return;
+    const next = new DOMParser().parseFromString(await response.text(), "text/html");
+    const live = next.getElementById("live");
+    if (!live) return;
+    const scroll = document.querySelector(".strip");
+    const left = scroll ? scroll.scrollLeft : 0;
+    document.getElementById("live").replaceWith(live);
+    const strip = document.querySelector(".strip");
+    if (strip) strip.scrollLeft = left;
+    document.title = next.title;
+    document.body.dataset.active = next.body.dataset.active;
+    if (selected !== null) show(selected);
+  } finally {
+    schedule();
+  }
+}
+
+function schedule() {
+  if (document.body.dataset.active === "true") setTimeout(refresh, pollInterval);
+}
+
+schedule();
