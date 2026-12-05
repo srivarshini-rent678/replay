@@ -4,7 +4,7 @@
 //
 //	GET /ui              overview: counts, charts over ?range=, recent recoveries
 //	GET /ui/runs         the runs, filtered by ?status=, 100 a page (?before=)
-//	GET /ui/runs/{id}    one run: its replay strip and its journal
+//	GET /ui/runs/{id}    one run: its replay strip (?view=sequence or time) and its journal
 //	GET /ui/static/...   CSS, JavaScript and fonts
 package ui
 
@@ -91,11 +91,21 @@ func Handler(st store.Store) http.Handler {
 		})
 	})
 	mux.HandleFunc("GET /ui/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		view := r.URL.Query().Get("view")
+		switch view {
+		case "":
+			view = "sequence"
+		case "sequence", "time":
+		default:
+			http.Error(w, "unknown view", http.StatusBadRequest)
+			return
+		}
 		v, err := loadRun(r.Context(), st, r.PathValue("id"))
 		if err != nil {
 			serverError(w, err)
 			return
 		}
+		v.View = view
 		render(w, runTemplate, v)
 	})
 	return mux
