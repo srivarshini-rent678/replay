@@ -108,18 +108,22 @@ func TestCrashDemoRun(t *testing.T) {
 	}
 	get("/ui/runs?status=completed&before=" + id)
 	page := get("/ui/runs/" + id)
-	svg := page[strings.Index(page, "<svg"):strings.Index(page, "</svg>")]
+	strip := page[strings.Index(page, `<div class="strip">`):strings.Index(page, `<table class="ledger journal">`)]
 	for _, want := range []string{
 		`class="seam"`,
 		"recovered in",
 		`class="bar hollow"`,
-		"llm_pick_vendor · from history",
+		"llm_pick_vendor#2 from history",
 		"worker-1 · token 1",
 		"worker-2 · token 2",
 	} {
-		if !strings.Contains(svg, want) {
-			t.Errorf("the strip has no %q:\n%s", want, svg)
+		if !strings.Contains(strip, want) {
+			t.Errorf("the strip has no %q:\n%s", want, strip)
 		}
+	}
+	// It is drawn to the page's width, and no bar repeats "from history": the legend says it.
+	if strings.Contains(strip, "· from history<") || !strings.Contains(strip, `width="100%"`) {
+		t.Errorf("the strip is not drawn to the page's width:\n%s", strip)
 	}
 	if want := "llm_pick_vendor: 1 call, served from history 2×"; !strings.Contains(page, want) {
 		t.Errorf("the header does not say %q", want)

@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/srivarshini-rent678/replay/internal/store"
@@ -33,6 +34,8 @@ var funcs = template.FuncMap{
 	"duration": formatDuration,
 	"time":     func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
 	"add":      func(a, b int) int { return a + b },
+	"add2":     func(a, b float64) float64 { return a + b },
+	"pct":      func(v float64) string { return strconv.FormatFloat(v, 'f', 3, 64) + "%" },
 	"ago":      func(t time.Time) string { return ago(t, time.Now()) },
 	"short":    func(id string) string { return id[:min(len(id), 8)] },
 }
