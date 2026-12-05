@@ -177,6 +177,44 @@ h2 { font: 500 14px var(--sans); margin: 0; }
 .strip .end { fill: var(--ink); }
 .strip .end.failed { fill: var(--signal); }
 
+/* strip views: Sequence (default) or Time */
+.view-toggle { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+.view-toggle a { color: var(--muted); padding: 2px 0; border-bottom: 2px solid transparent; }
+.view-toggle a:hover { color: var(--ink); text-decoration: none; }
+.view-toggle a.current { color: var(--ink); border-bottom-color: var(--ink); }
+
+/* sequence view: equal slots, at least 72px, filling the width. A lane starts
+   where the one before ended (the spacer), and wraps instead of scrolling. */
+.seq {
+  --slot: max(72px, calc((100% - var(--s) * 24px - 14px) / var(--n)));
+  display: grid; grid-template-columns: minmax(140px, max-content) minmax(0, 1fr);
+  column-gap: 16px; row-gap: 14px; padding: 14px 0 16px;
+  border-bottom: 1px solid var(--rule); overflow-x: clip;
+}
+.seq .lane-label { font: 11px/22px var(--mono); color: var(--muted); white-space: nowrap; }
+.seq .slots { display: flex; flex-wrap: wrap; row-gap: 10px; align-items: flex-start; min-width: 0; }
+.seq .spacer { flex: 0 0 min(calc(var(--k) * var(--slot) + var(--j) * 24px), calc(100% - var(--slot) - 24px)); height: 1px; }
+.seq .slot { flex: 0 0 var(--slot); padding-right: 4px; min-width: 0; }
+.seq .box {
+  height: 22px; padding: 0 6px; font: 11px/20px var(--mono);
+  border: 1px solid var(--ink); border-radius: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.seq .under { font: 11px/16px var(--mono); color: var(--muted); padding-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seq .executed .box { background: var(--ink); color: var(--paper); }
+.seq .hollow .box { color: var(--ink); }
+.seq .wait .box { border: 1px dashed var(--muted); color: var(--muted); }
+.seq .timer .box { border: 1px dotted var(--muted); color: var(--muted); }
+.seq .failed .box, .seq .failed .under { border-color: var(--signal); color: var(--signal); }
+/* the seam runs up from this lane to the row of the lane before (22 + 16 + 14px) */
+.seq .seam { flex: 0 0 24px; position: relative; height: 22px; }
+.seq .seam.lost::before { content: ""; position: absolute; left: 11px; top: -52px; bottom: 0; width: 1.5px; background: var(--signal); }
+.seq .seam span { position: absolute; left: 17px; top: -52px; font: 11px/22px var(--mono); color: var(--muted); white-space: nowrap; }
+.seq .seam.lost span { color: var(--signal); }
+.seq .end { flex: 0 0 14px; height: 22px; display: flex; align-items: center; justify-content: center; }
+.seq .end i { width: 6px; height: 6px; border-radius: 3px; background: var(--ink); }
+.seq .end.failed i { background: var(--signal); }
+
 /* journal */
 .journal tbody tr { cursor: pointer; }
 .journal tbody tr:hover, .journal tbody tr:focus { background: var(--hover); outline: none; }

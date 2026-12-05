@@ -12,12 +12,17 @@
   </p>
 </section>
 
-{{with .Strip}}
+<nav class="view-toggle" aria-label="Strip view">
+  <a href="?view=sequence"{{if eq .View "sequence"}} class="current" aria-current="true"{{end}}>Sequence</a>
+  <span class="dot">·</span>
+  <a href="?view=time"{{if eq .View "time"}} class="current" aria-current="true"{{end}}>Time</a>
+</nav>
 <p class="strip-legend" aria-hidden="true">
   <svg width="14" height="10"><rect class="solid" width="14" height="10" rx="1"/></svg> executed
   <svg width="14" height="10"><rect class="hollow" x="0.5" y="0.5" width="13" height="9" rx="1"/></svg> from history
   <svg width="6" height="12"><line class="lost" x1="3" x2="3" y1="0" y2="12"/></svg> lease lost
 </p>
+{{if eq .View "time"}}{{with .Strip}}
 <div class="strip">
 <div class="lanes">{{range .Lanes}}<div>{{.}}</div>{{end}}</div>
 <svg width="100%" height="{{.Height}}" role="img" aria-label="Replay strip: one lane per lease">
@@ -43,6 +48,20 @@
 </svg>
 </div>
 {{end}}
+{{else}}{{with .Sequence}}
+<div class="seq" style="--n: {{.Slots}}; --s: {{.Seams}}">
+{{range .Lanes}}
+<div class="lane-label">{{.Label}}</div>
+<div class="slots">
+  {{if .Index}}<div class="spacer" style="--k: {{.Before}}; --j: {{.SeamsBefore}}"></div>{{end}}
+  {{with .Seam}}<div class="seam{{if .Lost}} lost{{end}}"{{if .Lost}} title="lease lost: {{.Label}}"{{end}}>{{with .Label}}<span>{{.}}</span>{{end}}</div>{{end}}
+  {{range .Slots}}<div class="slot {{.Kind}}" title="{{.Title}}"><div class="box">{{.Name}}</div><div class="under">{{.Under}}</div></div>
+  {{end}}
+  {{with .End}}<div class="end{{if .Failed}} failed{{end}}" title="{{if .Failed}}failed{{else}}completed{{end}}"><i></i></div>{{end}}
+</div>
+{{end}}
+</div>
+{{end}}{{end}}
 
 <table class="ledger journal">
 <thead><tr>

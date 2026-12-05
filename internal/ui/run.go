@@ -20,7 +20,9 @@ type runView struct {
 	Version  int
 	Saved    string // what replay saved this run, in words
 	TraceURL string
+	View     string // of the strip: sequence or time
 	Strip    strip
+	Sequence sequence
 	Journal  []journalRow
 	Active   bool // the page refreshes itself while the run is not over
 }
@@ -94,6 +96,7 @@ func loadRun(ctx context.Context, st store.Store, id string) (runView, error) {
 	v.Saved = saved(history)
 	v.Journal = journal(v.Run, leases)
 	v.Strip = layout(v.Run, leases, now)
+	v.Sequence = sequenceOf(v.Run, leases, now)
 	return v, nil
 }
 
@@ -464,4 +467,95 @@ func layout(run store.Run, leases []lease, now time.Time) strip {
 		s.End.X = pct(s.End.X)
 	}
 	return s
+}
+
+// The sequence view of the strip: each lane's steps as equal slots, in order.
+// A lane starts where the one before ended; the page's CSS sizes the slots to
+// fill the width, down to a minimum, and wraps a lane rather than scroll.
+type sequence struct {
+	Slots int // in all lanes
+	Seams int // between lanes
+	Lanes []seqLane
+}
+
+type seqLane struct {
+	Label       string
+	Index       int
+	Before      int // slots in the lanes before this one
+	SeamsBefore int // seams before this lane's own
+	Seam        *seqSeam
+	Slots       []seqSlot
+	End         *stripEnd // on the last lane of a run that is over
+}
+
+// seqSeam is the boundary before a lane: vermilion if the lease before it was
+// lost, plain after a wait or a failed attempt.
+type seqSeam struct {
+	Lost  bool
+	Label string
+}
+
+type seqSlot struct {
+	Kind  string // executed, hollow, wait, timer or failed
+	Name  string // in the slot
+	Under string // under it: how long it took, or what it waited for
+	Title string
+}
+
+func sequenceOf(run store.Run, leases []lease, now time.Time) sequence {
+	var q sequence
+	for i, l := range leases {
+		lane := seqLane{Label: l.label(), Index: i, Before: q.Slots, SeamsBefore: max(i-1, 0)}
+		if i > 0 {
+			prev := leases[i-1]
+			gap := formatDuration(l.Events[0].Time.Sub(prev.last().Time))
+			switch {
+			case prev.lost():
+				lane.Seam = &seqSeam{Lost: true, Label: "recovered in " + gap}
+			case prev.last().Kind == "step.failed":
+				lane.Seam = &seqSeam{Label: "retry in " + gap}
+			default:
+				lane.Seam = &seqSeam{}
+			}
+			q.Seams++
+		}
+		starts := stepStarts(l)
+		for _, e := range l.Events {
+			name, _, _ := strings.Cut(e.StepID, "#")
+			took := formatDuration(e.Time.Sub(starts[e.Seq]))
+			switch e.Kind {
+			case "step.completed":
+				lane.Slots = append(lane.Slots, seqSlot{"executed", name, took, e.StepID + " executed in " + took})
+			case "step.replayed":
+				lane.Slots = append(lane.Slots, seqSlot{"hollow", name, took, e.StepID + " from history: returned its saved result"})
+			case "step.failed", "workflow.failed":
+				var p struct{ Error string }
+				json.Unmarshal(e.Payload, &p)
+				if name == "" {
+					name = "workflow"
+				}
+				lane.Slots = append(lane.Slots, seqSlot{"failed", name, "failed", strings.TrimSpace(name + " failed: " + p.Error)})
+			case "run.waiting":
+				end := now
+				if i+1 < len(leases) {
+					end = leases[i+1].Events[0].Time
+				}
+				var p struct{ Signal string }
+				json.Unmarshal(e.Payload, &p)
+				waited := formatDuration(end.Sub(e.Time))
+				slot := seqSlot{"timer", waited, "timer", "waited " + waited + " for a timer"}
+				if p.Signal != "" {
+					slot = seqSlot{"wait", waited, p.Signal, "waited " + waited + " for the signal " + p.Signal}
+				}
+				lane.Slots = append(lane.Slots, slot)
+			}
+		}
+		q.Slots += len(lane.Slots)
+		q.Lanes = append(q.Lanes, lane)
+	}
+	if n := len(q.Lanes); n > 0 && run.Status != store.Running {
+		q.Lanes[n-1].End = &stripEnd{Failed: run.Status == store.Failed}
+	}
+	q.Slots = max(q.Slots, 1)
+	return q
 }

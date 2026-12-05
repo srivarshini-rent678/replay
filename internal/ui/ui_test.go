@@ -107,7 +107,31 @@ func TestCrashDemoRun(t *testing.T) {
 		t.Errorf("/ui/runs does not list run %s with a seam in its history", id)
 	}
 	get("/ui/runs?status=completed&before=" + id)
+	// The sequence view is the default: a slot per step, the seam between the
+	// lanes of worker-1 and worker-2, and the steps worker-2 took from history.
 	page := get("/ui/runs/" + id)
+	if page != get("/ui/runs/"+id+"?view=sequence") {
+		t.Errorf("the default view is not the sequence view")
+	}
+	seq := page[strings.Index(page, `<div class="seq"`):strings.Index(page, `<table class="ledger journal">`)]
+	for _, want := range []string{
+		`<div class="seam lost" title="lease lost: recovered in`,
+		`<div class="slot executed" title="llm_pick_vendor#2 executed in`,
+		`<div class="slot hollow" title="llm_pick_vendor#2 from history`,
+		`<div class="slot wait" title="waited`,
+		`<div class="box">create_po</div>`,
+		"worker-1 · token 1",
+		"worker-2 · token 2",
+	} {
+		if !strings.Contains(seq, want) {
+			t.Errorf("the sequence view has no %q:\n%s", want, seq)
+		}
+	}
+	if strings.Contains(page, `<div class="strip">`) {
+		t.Errorf("the sequence view also draws the time view")
+	}
+
+	page = get("/ui/runs/" + id + "?view=time")
 	strip := page[strings.Index(page, `<div class="strip">`):strings.Index(page, `<table class="ledger journal">`)]
 	for _, want := range []string{
 		`class="seam"`,
@@ -124,6 +148,12 @@ func TestCrashDemoRun(t *testing.T) {
 	// It is drawn to the page's width, and no bar repeats "from history": the legend says it.
 	if strings.Contains(strip, "· from history<") || !strings.Contains(strip, `width="100%"`) {
 		t.Errorf("the strip is not drawn to the page's width:\n%s", strip)
+	}
+	if strings.Contains(page, `<div class="seq"`) {
+		t.Errorf("the time view also draws the sequence view")
+	}
+	if resp, err := http.Get(srv.URL + "/ui/runs/" + id + "?view=bogus"); err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("an unknown view: got %v, %v; want 400", resp, err)
 	}
 	if want := "llm_pick_vendor: 1 call, served from history 2×"; !strings.Contains(page, want) {
 		t.Errorf("the header does not say %q", want)
