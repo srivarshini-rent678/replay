@@ -312,6 +312,42 @@ func TestTokenBudget(t *testing.T) {
 	}
 }
 
+// A rejected reply's tokens count, so the retry goes over the budget.
+func TestTokenBudgetCountsRejectedReplies(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	calls := 0
+	w := Worker{ID: "worker", Store: st, Lease: lease,
+		LLM: workflow.LLMConfig{TokenBudget: 50, Backend: func(context.Context, string) (workflow.LLMReply, error) {
+			calls++
+			return workflow.LLMReply{Text: fmt.Sprint(calls), Tokens: 30}, nil
+		}},
+		Workflows: map[string]workflow.Func{
+			"test": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+				return workflow.LLM(wctx, "ask", "hi", func(reply string) error {
+					if reply == "1" {
+						return errors.New("invalid")
+					}
+					return nil
+				})
+			},
+		}}
+	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w.Run(ctx, true)
+
+	run, err := st.GetRun(ctx, id)
+	if err != nil || run.Status != store.Failed || !strings.Contains(string(run.Output), "60 used, budget is 50") {
+		t.Errorf("got run %+v, %v; want it failed with 60 of 50 tokens used", run, err)
+	}
+	if calls != 2 {
+		t.Errorf("got %d LLM calls, want 2", calls)
+	}
+}
+
 func explode(context.Context) (int, error) { panic("boom") }
 
 func TestPanickingStepFailsOnlyItsRun(t *testing.T) {

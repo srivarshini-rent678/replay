@@ -144,6 +144,39 @@ func (s Store) LLMCalled(ctx context.Context, l queue.Lease, stepID string) erro
 	return s.record(ctx, l, stepID, "llm.called")
 }
 
+// LLMReplied records the tokens of an LLM reply and returns the tokens the run's
+// replies have used in all.
+func (s Store) LLMReplied(ctx context.Context, l queue.Lease, stepID string, tokens int) (used int, err error) {
+	payload, err := json.Marshal(map[string]int{"tokens": tokens})
+	if err != nil {
+		return 0, err
+	}
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := l.Fence(ctx, tx); err != nil {
+			return err
+		}
+		if err := appendEvent(ctx, tx, l.RunID, stepID, "llm.replied", payload); err != nil {
+			return err
+		}
+		used, err = tokensUsed(ctx, tx, l.RunID)
+		return err
+	})
+	return used, err
+}
+
+// TokensUsed returns the tokens the run's LLM replies have used so far.
+func (s Store) TokensUsed(ctx context.Context, runID string) (int, error) {
+	return tokensUsed(ctx, s.DB, runID)
+}
+
+func tokensUsed(ctx context.Context, db queue.DB, runID string) (int, error) {
+	var used int
+	err := db.QueryRow(ctx, `
+		SELECT coalesce(sum((payload->>'tokens')::int), 0) FROM history_events
+		WHERE run_id = $1 AND kind = 'llm.replied'`, runID).Scan(&used)
+	return used, err
+}
+
 func (s Store) record(ctx context.Context, l queue.Lease, stepID, kind string) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := l.Fence(ctx, tx); err != nil {

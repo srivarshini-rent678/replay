@@ -247,6 +247,14 @@ func (j journal) LLMCalled(ctx context.Context, stepID string) error {
 	return j.w.Store.LLMCalled(ctx, j.lease, stepID)
 }
 
+func (j journal) LLMReplied(ctx context.Context, stepID string, tokens int) (int, error) {
+	return j.w.Store.LLMReplied(ctx, j.lease, stepID, tokens)
+}
+
+func (j journal) TokensUsed(ctx context.Context) (int, error) {
+	return j.w.Store.TokensUsed(ctx, j.lease.RunID)
+}
+
 // pause sleeps once if PauseBeforeWrite is set. The caller writes to history
 // and then calls the returned function, which lets heartbeats continue.
 func (w *Worker) pause() (resume func()) {

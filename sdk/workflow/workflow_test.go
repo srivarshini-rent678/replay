@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -17,6 +18,19 @@ func (j memJournal) SaveStep(_ context.Context, id string, result json.RawMessag
 
 func (memJournal) StepReplayed(context.Context, string) error { return nil }
 func (memJournal) LLMCalled(context.Context, string) error    { return nil }
+
+// LLMReplied and TokensUsed count tokens under the key "tokens".
+func (j memJournal) LLMReplied(_ context.Context, _ string, tokens int) (int, error) {
+	used, _ := j.TokensUsed(context.Background())
+	j["tokens"] = json.RawMessage(fmt.Sprint(used + tokens))
+	return used + tokens, nil
+}
+
+func (j memJournal) TokensUsed(context.Context) (int, error) {
+	var used int
+	json.Unmarshal(j["tokens"], &used)
+	return used, nil
+}
 
 // ReceiveSignal takes a payload saved under "signal:<name>".
 func (j memJournal) ReceiveSignal(_ context.Context, id, name string) (json.RawMessage, bool, error) {
