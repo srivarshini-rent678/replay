@@ -692,3 +692,57 @@ func TestTrace(t *testing.T) {
 		t.Errorf("got spans\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// Every state change writes its event to the outbox, in order.
+func TestOutbox(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
+		"ok": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			if _, err := workflow.Step(wctx, "a", func(context.Context) (int, error) { return 1, nil }); err != nil {
+				return nil, err
+			}
+			return workflow.WaitForSignal[int](wctx, "go")
+		},
+		"fails": func(*workflow.Context, json.RawMessage) (any, error) { return nil, errors.New("no") },
+	}}
+	ok, err := st.CreateRun(ctx, "ok", json.RawMessage(`{"n":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fails, err := st.CreateRun(ctx, "fails", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Run(ctx, true)
+	if err := st.SendSignal(ctx, ok, "go", json.RawMessage("7")); err != nil {
+		t.Fatal(err)
+	}
+	w.Run(ctx, true)
+
+	want := map[string][]string{
+		ok: {
+			`workflow.started {"n": 1}`,
+			`step.completed a#1 1`,
+			`workflow.waiting wait_for_go#2`,
+			`step.completed wait_for_go#2 7`,
+			`workflow.completed 7`,
+		},
+		fails: {
+			`workflow.started null`,
+			`workflow.failed {"error": "no"}`,
+		},
+	}
+	for id, want := range want {
+		rows, _ := st.DB.Query(ctx, `
+			SELECT concat_ws(' ', kind, payload->>'step_id', coalesce(payload->'input', payload->'result', payload->'output')::text)
+			FROM outbox
+			WHERE run_id = $1 AND topic = 'replay.events' AND payload->>'event_id' = event_id::text
+			  AND payload->>'run_id' = run_id::text AND payload->>'kind' = kind AND published_at IS NULL
+			ORDER BY id`, id)
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("run %s: got events %q, %v; want %q", id, got, err, want)
+		}
+	}
+}

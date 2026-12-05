@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/srivarshini-rent678/replay/internal/outbox"
 	"github.com/srivarshini-rent678/replay/internal/queue"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
@@ -49,7 +50,10 @@ func (s Store) CreateRun(ctx context.Context, workflowType string, input json.Ra
 		if err != nil {
 			return err
 		}
-		return queue.Enqueue(ctx, tx, id)
+		if err := queue.Enqueue(ctx, tx, id); err != nil {
+			return err
+		}
+		return outbox.Add(ctx, tx, id, outbox.WorkflowStarted, map[string]any{"workflow": workflowType, "input": input})
 	})
 	return id, err
 }
@@ -132,7 +136,7 @@ func (s Store) SaveStep(ctx context.Context, l queue.Lease, stepID string, resul
 		if err := l.ResetAttempts(ctx, tx); err != nil {
 			return err
 		}
-		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", result)
+		return completeStep(ctx, tx, l.RunID, stepID, result)
 	})
 }
 
@@ -210,7 +214,7 @@ func (s Store) Sleep(ctx context.Context, l queue.Lease, stepID string, d time.D
 		if err != nil {
 			return err
 		}
-		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", json.RawMessage("null"))
+		return completeStep(ctx, tx, l.RunID, stepID, json.RawMessage("null"))
 	})
 	return due, fired, err
 }
@@ -218,9 +222,9 @@ func (s Store) Sleep(ctx context.Context, l queue.Lease, stepID string, d time.D
 // Suspend releases a run that waits for its timer or a signal. If the signal
 // arrived after the run looked for it, the run goes straight back to the queue.
 func (s Store) Suspend(ctx context.Context, l queue.Lease, waiting *workflow.Waiting) error {
-	event := map[string]any{"until": waiting.Until}
+	event := map[string]any{"step_id": waiting.StepID, "until": waiting.Until}
 	if waiting.Signal != "" {
-		event = map[string]any{"signal": waiting.Signal}
+		event = map[string]any{"step_id": waiting.StepID, "signal": waiting.Signal}
 	}
 	payload, err := json.Marshal(event)
 	if err != nil {
@@ -243,7 +247,10 @@ func (s Store) Suspend(ctx context.Context, l queue.Lease, waiting *workflow.Wai
 		if err := l.Wait(ctx, tx, waiting.Signal); err != nil {
 			return err
 		}
-		return appendEvent(ctx, tx, l.RunID, waiting.StepID, "run.waiting", payload)
+		if err := appendEvent(ctx, tx, l.RunID, waiting.StepID, "run.waiting", payload); err != nil {
+			return err
+		}
+		return outbox.Add(ctx, tx, l.RunID, outbox.WorkflowWaiting, event)
 	})
 }
 
@@ -270,7 +277,7 @@ func (s Store) ReceiveSignal(ctx context.Context, l queue.Lease, stepID, name st
 		if _, err := tx.Exec(ctx, `UPDATE signals SET step_id = $2 WHERE id = $1`, id, stepID); err != nil {
 			return err
 		}
-		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", payload)
+		return completeStep(ctx, tx, l.RunID, stepID, payload)
 	})
 	return payload, ok, err
 }
@@ -373,7 +380,22 @@ func finishRun(ctx context.Context, tx pgx.Tx, l queue.Lease, status string, out
 	}
 	_, err := tx.Exec(ctx,
 		`UPDATE workflow_runs SET status = $2, output = $3 WHERE id = $1`, l.RunID, status, output)
-	return err
+	if err != nil {
+		return err
+	}
+	kind := outbox.WorkflowCompleted
+	if status == Failed {
+		kind = outbox.WorkflowFailed
+	}
+	return outbox.Add(ctx, tx, l.RunID, kind, map[string]any{"output": output})
+}
+
+// completeStep saves a step's result in history and in the outbox.
+func completeStep(ctx context.Context, tx pgx.Tx, runID, stepID string, result json.RawMessage) error {
+	if err := appendEvent(ctx, tx, runID, stepID, "step.completed", result); err != nil {
+		return err
+	}
+	return outbox.Add(ctx, tx, runID, outbox.StepCompleted, map[string]any{"step_id": stepID, "result": result})
 }
 
 func appendEvent(ctx context.Context, tx pgx.Tx, runID, stepID, kind string, payload json.RawMessage) error {
