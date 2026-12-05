@@ -33,8 +33,3 @@
 </tbody>
 </table>
 {{end}}
-
-{{define "status"}}{{if .WaitingFor}}<span class="status waiting"><i></i>waiting · {{.WaitingFor}}</span>
-{{- else if eq .Status "completed"}}<span class="status completed"><i></i>completed</span>
-{{- else if eq .Status "failed"}}<span class="status failed"><i></i>failed</span>
-{{- else}}<span class="status running"><i></i>{{.Status}}</span>{{end}}{{end}}
