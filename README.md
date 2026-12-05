@@ -11,7 +11,7 @@ approval, without holding a worker.
 You need Go 1.23+, Docker and make. No accounts or API keys.
 
 ```sh
-make up          # start PostgreSQL, Jaeger (and Redpanda, not used yet)
+make up          # start PostgreSQL, Redpanda and Jaeger
 make demo
 make crash-demo
 ```
@@ -31,6 +31,10 @@ of LLM calls. Both numbers should be 1.
 
 Each run is one trace in Jaeger, at http://localhost:16686, with a span for each
 step, whichever worker ran it. `replay show` prints the link to the trace.
+
+Every state change of a run (started, step completed, waiting, completed,
+failed) is also published to the Redpanda topic `replay.events`, keyed by run
+ID. `make events` prints them all.
 
 The LLM is a mock by default, which picks the cheapest quote. To use a local
 model in [Ollama](https://ollama.com):
