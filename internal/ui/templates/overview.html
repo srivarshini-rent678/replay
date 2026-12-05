@@ -2,7 +2,8 @@
 
 {{define "main"}}
 {{with .Overview}}
-<section class="stats" aria-label="All runs">
+<section class="stats" aria-label="All runs, all time">
+  <span class="stats-scope">All time</span>
   <div class="stat"><span class="num">{{.Completed}}</span><span class="label">completed</span></div>
   <div class="stat"><span class="num">{{.Running}}</span><span class="label">running</span></div>
   <div class="stat"><span class="num">{{.Waiting}}</span><span class="label">waiting</span></div>

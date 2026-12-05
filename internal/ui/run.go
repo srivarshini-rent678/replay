@@ -270,103 +270,115 @@ func pretty(payload json.RawMessage) string {
 // the one before ended. Bars follow each other in order; their widths grow
 // with the log of their duration, so that a 5ms replay and a 3s step both stay
 // readable. Gaps between leases are drawn as marks with their real duration.
+//
+// The strip fills the width of the page: positions are laid out in units, and
+// then drawn as percentages of the width. A label is shown only where it fits
+// when the strip is as narrow as the page lets it be; a tooltip has it always.
 const (
-	stripPad   = 8
 	stripTop   = 22 // room for seam labels
-	laneHeight = 44
-	barOffset  = 18 // from the top of a lane to its bars
+	laneHeight = 32
+	barOffset  = 7 // from the top of a lane to its bars
 	barHeight  = 18
-	barGap     = 4
-	charWidth  = 6.6 // of 11px Plex Mono
-	seamWidth  = 56
+	charWidth  = 6.6  // of 11px Plex Mono
+	stripRef   = 800  // px: the strip's width in a 1024px window
+	stripWide  = 1044 // px: its width when the page is at its widest
+	unitGap    = 4
+	seamUnits  = 28
+	waitCap    = 100 // units: a long wait should not squeeze the steps
 )
 
 type strip struct {
-	Width, Height int
-	Lanes         []stripLane
-	Bars          []stripBar
-	Waits         []stripWait
-	Ticks         []stripTick
-	Seams         []stripSeam
-	Notes         []stripNote
-	End           *stripEnd
+	Height int
+	Lanes  []string
+	Bars   []stripBar
+	Waits  []stripWait
+	Ticks  []stripTick
+	Seams  []stripSeam
+	Gaps   []stripGap
+	End    *stripEnd
 }
 
-type stripLane struct {
-	X, Y  int
-	Label string
-}
-
+// x and w are in units while the strip is laid out, and then in percent.
 type stripBar struct {
-	X, Y, W int
-	Label   string
-	Title   string
-	Hollow  bool // from history
+	X, W   float64
+	Y      int
+	Label  string // empty if it does not fit
+	Wide   bool   // the label fits only when the page is at its widest
+	Title  string
+	Hollow bool // from history
 }
 
 type stripWait struct {
-	X, Y, W int
-	Label   string
-	Timer   bool // dotted; a signal wait is dashed
+	X, W  float64
+	Y     int
+	Label string
+	Wide  bool
+	Title string
+	Timer bool // dotted; a signal wait is dashed
 }
 
 type stripTick struct {
-	X, Y  int
+	X     float64
+	Y     int
 	Title string
 }
 
 type stripSeam struct {
-	X, Y1, Y2 int
-	Label     string
+	X      float64
+	Y2     int
+	Label  string
+	Anchor string
 }
 
-type stripNote struct {
-	X, Y  int
+// stripGap is the wait before a retry.
+type stripGap struct {
+	X, W  float64
+	Y     int
 	Label string
+	Wide  bool
+	Title string
 }
 
 type stripEnd struct {
-	X, Y   int
+	X      float64
+	Y      int
 	Failed bool
 }
 
-func textWidth(s string) int { return int(math.Ceil(charWidth*float64(len([]rune(s))))) + 14 }
+// textWidth is the width a label needs inside a bar, padding included.
+func textWidth(s string) float64 { return charWidth*float64(len([]rune(s))) + 10 }
 
-// width is a bar's width: enough for its label, and more the longer it took.
-func width(d time.Duration, label string) int {
-	byTime := int(24 * math.Log2(1+float64(d.Milliseconds())/20))
-	return max(textWidth(label), min(byTime, 320), 24)
+// units is how wide something that took d is.
+func units(d time.Duration) float64 {
+	return 20 + 24*math.Log2(1+float64(max(d.Milliseconds(), 0))/20)
 }
 
 func layout(run store.Run, leases []lease, now time.Time) strip {
-	s := strip{Height: stripTop + len(leases)*laneHeight}
-	x := stripPad
+	s := strip{Height: stripTop + len(leases)*laneHeight + 4}
+	x := 0.0
 	for i, l := range leases {
-		y := stripTop + i*laneHeight
-		s.Lanes = append(s.Lanes, stripLane{X: x, Y: y + 12, Label: l.label()})
-		s.Width = max(s.Width, x+textWidth(l.label()))
-		barY := y + barOffset
+		s.Lanes = append(s.Lanes, l.label())
+		y := stripTop + i*laneHeight + barOffset
 		starts := stepStarts(l)
 		for _, e := range l.Events {
 			name, _, _ := strings.Cut(e.StepID, "#")
 			took := e.Time.Sub(starts[e.Seq])
 			switch e.Kind {
 			case "step.completed":
-				w := width(took, name)
-				s.Bars = append(s.Bars, stripBar{X: x, Y: barY, W: w, Label: name,
+				w := units(took)
+				s.Bars = append(s.Bars, stripBar{X: x, W: w, Y: y, Label: name,
 					Title: fmt.Sprintf("%s executed in %s", e.StepID, formatDuration(took))})
-				x += w + barGap
+				x += w + unitGap
 			case "step.replayed":
-				label := name + " · from history"
-				w := width(took, label)
-				s.Bars = append(s.Bars, stripBar{X: x, Y: barY, W: w, Label: label, Hollow: true,
-					Title: e.StepID + " returned its saved result"})
-				x += w + barGap
+				w := units(took)
+				s.Bars = append(s.Bars, stripBar{X: x, W: w, Y: y, Label: name, Hollow: true,
+					Title: e.StepID + " from history: returned its saved result"})
+				x += w + unitGap
 			case "step.failed", "workflow.failed":
 				var p struct{ Error string }
 				json.Unmarshal(e.Payload, &p)
-				s.Ticks = append(s.Ticks, stripTick{X: x + 1, Y: barY, Title: strings.TrimSpace(e.StepID + " failed: " + p.Error)})
-				x += 3 + barGap
+				s.Ticks = append(s.Ticks, stripTick{X: x + 1, Y: y, Title: strings.TrimSpace(e.StepID + " failed: " + p.Error)})
+				x += 3 + unitGap
 			case "run.waiting":
 				end := now
 				if i+1 < len(leases) {
@@ -374,13 +386,13 @@ func layout(run store.Run, leases []lease, now time.Time) strip {
 				}
 				var p struct{ Signal string }
 				json.Unmarshal(e.Payload, &p)
-				label := "timer · " + formatDuration(end.Sub(e.Time))
+				label, title := "timer · "+formatDuration(end.Sub(e.Time)), "waiting for a timer"
 				if p.Signal != "" {
-					label = p.Signal + " · " + formatDuration(end.Sub(e.Time))
+					label, title = p.Signal+" · "+formatDuration(end.Sub(e.Time)), "waiting for the signal "+p.Signal
 				}
-				w := width(end.Sub(e.Time), label)
-				s.Waits = append(s.Waits, stripWait{X: x, Y: barY, W: w, Label: label, Timer: p.Signal == ""})
-				x += w + barGap
+				w := min(units(end.Sub(e.Time)), waitCap)
+				s.Waits = append(s.Waits, stripWait{X: x, W: w, Y: y, Label: label, Title: title, Timer: p.Signal == ""})
+				x += w + unitGap
 			}
 		}
 		if i+1 == len(leases) {
@@ -389,20 +401,67 @@ func layout(run store.Run, leases []lease, now time.Time) strip {
 		next := leases[i+1].Events[0].Time
 		switch {
 		case l.lost():
-			s.Seams = append(s.Seams, stripSeam{X: x + seamWidth/2, Y1: stripTop - 4, Y2: s.Height,
+			s.Seams = append(s.Seams, stripSeam{X: x + seamUnits/2, Y2: s.Height,
 				Label: "recovered in " + formatDuration(next.Sub(l.last().Time))})
-			x += seamWidth
+			x += seamUnits
 		case l.last().Kind == "step.failed":
 			label := "retry in " + formatDuration(next.Sub(l.last().Time))
-			s.Notes = append(s.Notes, stripNote{X: x, Y: barY + 13, Label: label})
-			x += textWidth(label) + barGap
+			w := min(units(next.Sub(l.last().Time)), waitCap)
+			s.Gaps = append(s.Gaps, stripGap{X: x, W: w, Y: y, Label: label, Title: label})
+			x += w + unitGap
 		}
 	}
 	if run.Status != store.Running && len(leases) > 0 {
 		s.End = &stripEnd{X: x + 4, Y: stripTop + (len(leases)-1)*laneHeight + barOffset + barHeight/2,
 			Failed: run.Status == store.Failed}
-		x += 12
+		x += 10
 	}
-	s.Width = max(s.Width, x) + stripPad
+
+	// From units to percent; drop the labels that would not fit.
+	total := max(x, 1)
+	pct := func(u float64) float64 { return 100 * u / total }
+	fits := func(w float64, label string) (string, bool) {
+		switch need := textWidth(label); {
+		case w/total*stripRef >= need:
+			return label, false
+		case w/total*stripWide >= need:
+			return label, true
+		}
+		return "", false
+	}
+	for i := range s.Bars {
+		b := &s.Bars[i]
+		b.Label, b.Wide = fits(b.W, b.Label)
+		b.X, b.W = pct(b.X), pct(b.W)
+	}
+	for i := range s.Waits {
+		b := &s.Waits[i]
+		b.Label, b.Wide = fits(b.W, b.Label)
+		b.X, b.W = pct(b.X), pct(b.W)
+	}
+	for i := range s.Gaps {
+		b := &s.Gaps[i]
+		b.Label, b.Wide = fits(b.W, b.Label)
+		b.X, b.W = pct(b.X), pct(b.W)
+	}
+	for i := range s.Ticks {
+		s.Ticks[i].X = pct(s.Ticks[i].X)
+	}
+	for i := range s.Seams {
+		m := &s.Seams[i]
+		m.X = pct(m.X)
+		half := 100 * textWidth(m.Label) / 2 / stripRef
+		switch {
+		case m.X < half:
+			m.Anchor = "start"
+		case m.X > 100-half:
+			m.Anchor = "end"
+		default:
+			m.Anchor = "middle"
+		}
+	}
+	if s.End != nil {
+		s.End.X = pct(s.End.X)
+	}
 	return s
 }

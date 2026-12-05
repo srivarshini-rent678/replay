@@ -13,27 +13,33 @@
 </section>
 
 {{with .Strip}}
+<p class="strip-legend" aria-hidden="true">
+  <svg width="14" height="10"><rect class="solid" width="14" height="10" rx="1"/></svg> executed
+  <svg width="14" height="10"><rect class="hollow" x="0.5" y="0.5" width="13" height="9" rx="1"/></svg> from history
+  <svg width="6" height="12"><line class="lost" x1="3" x2="3" y1="0" y2="12"/></svg> lease lost
+</p>
 <div class="strip">
-<svg width="{{.Width}}" height="{{.Height}}" viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="Replay strip: one lane per lease">
-  {{range .Lanes}}<text class="lane-label" x="{{.X}}" y="{{.Y}}">{{.Label}}</text>
-  {{end}}
+<div class="lanes">{{range .Lanes}}<div>{{.}}</div>{{end}}</div>
+<svg width="100%" height="{{.Height}}" role="img" aria-label="Replay strip: one lane per lease">
   {{range .Bars}}<g class="bar{{if .Hollow}} hollow{{end}}"><title>{{.Title}}</title>
-    <rect x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="18" rx="2"/>
-    <text x="{{add .X 7}}" y="{{add .Y 13}}">{{.Label}}</text></g>
+    <rect x="{{pct .X}}" y="{{.Y}}" width="{{pct .W}}" height="18" rx="2"/>
+    {{if .Label}}<svg{{if .Wide}} class="wide"{{end}} x="{{pct .X}}" y="{{.Y}}" width="{{pct .W}}" height="18"><text x="6" y="13">{{.Label}}</text></svg>{{end}}</g>
   {{end}}
-  {{range .Waits}}<g class="wait{{if .Timer}} timer{{end}}"><title>waiting for {{if .Timer}}a timer{{else}}a signal{{end}}</title>
-    <rect x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="18" rx="2"/>
-    <text x="{{add .X 7}}" y="{{add .Y 13}}">{{.Label}}</text></g>
+  {{range .Waits}}<g class="wait{{if .Timer}} timer{{end}}"><title>{{.Title}}</title>
+    <rect x="{{pct .X}}" y="{{.Y}}" width="{{pct .W}}" height="18" rx="2"/>
+    {{if .Label}}<svg{{if .Wide}} class="wide"{{end}} x="{{pct .X}}" y="{{.Y}}" width="{{pct .W}}" height="18"><text x="6" y="13">{{.Label}}</text></svg>{{end}}</g>
   {{end}}
-  {{range .Ticks}}<g class="tick"><title>{{.Title}}</title><rect x="{{.X}}" y="{{.Y}}" width="3" height="18"/></g>
+  {{range .Gaps}}<g class="gap"><title>{{.Title}}</title>
+    <line x1="{{pct .X}}" x2="{{pct (add2 .X .W)}}" y1="{{add .Y 9}}" y2="{{add .Y 9}}"/>
+    {{if .Label}}<svg{{if .Wide}} class="wide"{{end}} x="{{pct .X}}" y="{{.Y}}" width="{{pct .W}}" height="18"><text x="2" y="6">{{.Label}}</text></svg>{{end}}</g>
   {{end}}
-  {{range .Notes}}<text class="note" x="{{.X}}" y="{{.Y}}">{{.Label}}</text>
+  {{range .Ticks}}<g class="tick"><title>{{.Title}}</title><line x1="{{pct .X}}" x2="{{pct .X}}" y1="{{.Y}}" y2="{{add .Y 18}}"/></g>
   {{end}}
   {{range .Seams}}<g class="seam"><title>lease lost: {{.Label}}</title>
-    <line x1="{{.X}}" y1="{{.Y1}}" x2="{{.X}}" y2="{{.Y2}}"/>
-    <text x="{{.X}}" y="12" text-anchor="middle">{{.Label}}</text></g>
+    <line x1="{{pct .X}}" y1="18" x2="{{pct .X}}" y2="{{.Y2}}"/>
+    <text x="{{pct .X}}" y="12" text-anchor="{{.Anchor}}">{{.Label}}</text></g>
   {{end}}
-  {{with .End}}<circle class="end{{if .Failed}} failed{{end}}" cx="{{.X}}" cy="{{.Y}}" r="3"><title>{{if .Failed}}failed{{else}}completed{{end}}</title></circle>{{end}}
+  {{with .End}}<circle class="end{{if .Failed}} failed{{end}}" cx="{{pct .X}}" cy="{{.Y}}" r="3"><title>{{if .Failed}}failed{{else}}completed{{end}}</title></circle>{{end}}
 </svg>
 </div>
 {{end}}
