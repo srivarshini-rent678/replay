@@ -28,7 +28,7 @@ const usage = `usage: replay <command>
   migrate        create or update the database schema
   start <type>   create a run of a workflow
   worker         execute runs until interrupted
-                 -drain       exit once every run has finished
+                 -drain       exit once every run has finished or waits for a signal
                  -id name     worker name (default: host name and process ID)
                  -lease 10s   how long a dead worker keeps its run
   mocks          serve the quotes service and ERP used by the procurement example

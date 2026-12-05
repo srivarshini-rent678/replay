@@ -90,9 +90,9 @@ func crashDemo(ctx context.Context, st store.Store) error {
 	defer cancel()
 
 	// A worker takes whatever run is due, so another one could crash instead.
-	if empty, err := queue.Empty(ctx, st.DB); err != nil {
+	if idle, err := queue.Idle(ctx, st.DB); err != nil {
 		return err
-	} else if !empty {
+	} else if !idle {
 		return errors.New("other runs are unfinished; run `go run ./cmd/replay mocks` in one terminal, " +
 			"`make worker ARGS=-drain` in another, and try again")
 	}

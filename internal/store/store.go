@@ -3,12 +3,15 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/srivarshini-rent678/replay/internal/queue"
@@ -162,18 +165,105 @@ func (s Store) Sleep(ctx context.Context, l queue.Lease, stepID string, d time.D
 	return due, fired, err
 }
 
-// Suspend releases a run that waits for its timer.
+// Suspend releases a run that waits for its timer or a signal. If the signal
+// arrived after the run looked for it, the run goes straight back to the queue.
 func (s Store) Suspend(ctx context.Context, l queue.Lease, waiting *workflow.Waiting) error {
-	payload, err := json.Marshal(map[string]any{"until": waiting.Until})
+	event := map[string]any{"until": waiting.Until}
+	if waiting.Signal != "" {
+		event = map[string]any{"signal": waiting.Signal}
+	}
+	payload, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		if err := l.Wait(ctx, tx); err != nil {
+		// SendSignal locks the task too, so the check below sees every signal
+		// that is not sent after the task starts waiting.
+		if err := l.Fence(ctx, tx); err != nil {
+			return err
+		}
+		if waiting.Signal != "" {
+			var arrived bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM signals WHERE run_id = $1 AND name = $2 AND step_id IS NULL)`,
+				l.RunID, waiting.Signal).Scan(&arrived)
+			if err != nil || arrived {
+				return cmp.Or(err, l.Requeue(ctx, tx))
+			}
+		}
+		if err := l.Wait(ctx, tx, waiting.Signal); err != nil {
 			return err
 		}
 		return appendEvent(ctx, tx, l.RunID, waiting.StepID, "run.waiting", payload)
 	})
+}
+
+// ReceiveSignal takes the oldest signal with the given name that no step has
+// received yet, and saves its payload as the step's result. It returns false if
+// there is none.
+func (s Store) ReceiveSignal(ctx context.Context, l queue.Lease, stepID, name string) (payload json.RawMessage, ok bool, err error) {
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := l.ResetAttempts(ctx, tx); err != nil {
+			return err
+		}
+		var id int64
+		err := tx.QueryRow(ctx, `
+			SELECT id, coalesce(payload, 'null') FROM signals
+			WHERE run_id = $1 AND name = $2 AND step_id IS NULL
+			ORDER BY id LIMIT 1 FOR UPDATE`, l.RunID, name).Scan(&id, &payload)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ok = true
+		if _, err := tx.Exec(ctx, `UPDATE signals SET step_id = $2 WHERE id = $1`, id, stepID); err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", payload)
+	})
+	return payload, ok, err
+}
+
+var (
+	ErrNotFound = errors.New("run not found")
+	ErrFinished = errors.New("run has finished")
+)
+
+// SendSignal stores a signal for a run and, if the run waits for it, returns
+// the run to the queue. An empty payload is sent as null.
+func (s Store) SendSignal(ctx context.Context, runID, name string, payload json.RawMessage) error {
+	if len(payload) == 0 {
+		payload = json.RawMessage("null")
+	}
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		// The lock orders this with Suspend and with the run finishing.
+		var status string
+		err := tx.QueryRow(ctx, `
+			SELECT r.status FROM workflow_runs r JOIN tasks t ON t.run_id = r.id
+			WHERE r.id = $1 FOR UPDATE OF t`, runID).Scan(&status)
+		if err != nil {
+			return notFound(err)
+		}
+		if status != Running {
+			return fmt.Errorf("%w: it is %s", ErrFinished, status)
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO signals (run_id, name, payload) VALUES ($1, $2, $3)`, runID, name, payload)
+		if err != nil {
+			return err
+		}
+		return queue.WakeSignal(ctx, tx, runID, name)
+	})
+}
+
+// notFound turns the errors for a missing run, or a malformed run ID, into
+// ErrNotFound.
+func notFound(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+		return ErrNotFound
+	}
+	return err
 }
 
 // FailStep records a failed attempt at a step. The run is retried after a
