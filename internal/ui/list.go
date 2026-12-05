@@ -17,14 +17,14 @@ const listLimit = 200
 
 // overview is what the top bar and the summary line show.
 type overview struct {
-	WorkersOnline  int
-	QueueDepth     int // runs ready for a worker
-	Running        int // running and not waiting
-	Waiting        int
-	Completed      int
-	Failed         int
-	DuplicateSteps int // steps completed more than once: must be 0
-	LLMCallsSaved  int // LLM steps taken from history instead of called again
+	WorkersOnline   int
+	QueueDepth      int // runs ready for a worker
+	Running         int // running and not waiting
+	Waiting         int
+	Completed       int
+	Failed          int
+	DuplicateSteps  int // steps completed more than once: must be 0
+	LLMCallsAvoided int // LLM calls avoided by replay: LLM steps served from history
 }
 
 func loadOverview(ctx context.Context, st store.Store) (overview, error) {
@@ -46,7 +46,7 @@ func loadOverview(ctx context.Context, st store.Store) (overview, error) {
 				SELECT FROM history_events c
 				WHERE c.run_id = r.run_id AND c.step_id = r.step_id AND c.kind = 'llm.called'))`,
 		onlineWindow).Scan(&o.WorkersOnline, &o.QueueDepth, &o.Running, &o.Waiting,
-		&o.Completed, &o.Failed, &o.DuplicateSteps, &o.LLMCallsSaved)
+		&o.Completed, &o.Failed, &o.DuplicateSteps, &o.LLMCallsAvoided)
 	return o, err
 }
 

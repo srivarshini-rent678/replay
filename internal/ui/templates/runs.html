@@ -4,7 +4,7 @@
 {{with .Overview}}
 <p class="summary">running {{.Running}} · waiting {{.Waiting}} · completed {{.Completed}} · failed <span{{if .Failed}} class="signal"{{end}}>{{.Failed}}</span>
   <span class="sep">/</span> duplicated steps <span{{if .DuplicateSteps}} class="signal"{{end}}>{{.DuplicateSteps}}</span>
-  <span class="sep">/</span> LLM calls saved by replay {{.LLMCallsSaved}}</p>
+  <span class="sep">/</span> LLM calls avoided by replay {{.LLMCallsAvoided}}</p>
 {{end}}
 
 <nav class="filters">
