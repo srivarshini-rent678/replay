@@ -15,6 +15,7 @@ import (
 // runView is everything the run page shows.
 type runView struct {
 	Overview overview
+	Nav      string
 	Run      store.Run
 	Version  int
 	Saved    string // what replay saved this run, in words
@@ -68,7 +69,7 @@ func (l lease) lost() bool {
 }
 
 func loadRun(ctx context.Context, st store.Store, id string) (runView, error) {
-	var v runView
+	v := runView{Nav: "runs"}
 	var err error
 	if v.Run, err = st.GetRun(ctx, id); err != nil {
 		return v, err
