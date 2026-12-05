@@ -19,6 +19,7 @@ import (
 	"github.com/srivarshini-rent678/replay/examples/procurement"
 	"github.com/srivarshini-rent678/replay/internal/api"
 	"github.com/srivarshini-rent678/replay/internal/store"
+	"github.com/srivarshini-rent678/replay/internal/tracing"
 	"github.com/srivarshini-rent678/replay/internal/worker"
 	"github.com/srivarshini-rent678/replay/migrations"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
@@ -51,6 +52,8 @@ MOCKS_URL is where procurement runs find the mocks (default: http://localhost:80
 LLM selects the language model: mock (default; picks the cheapest quote) or
 ollama (with OLLAMA_MODEL).
 LLM_TOKEN_BUDGET is the most tokens a run may use (default: 10000).
+Workers send traces to Jaeger at localhost:4318, or to OTEL_EXPORTER_OTLP_ENDPOINT;
+OTEL_TRACES_EXPORTER=none turns tracing off.
 REPLAY_CRASH_AFTER=<step> makes the worker kill itself once that step is saved.
 REPLAY_PAUSE_BEFORE_WRITE=<duration> freezes the worker before its next history write.`
 
@@ -156,6 +159,16 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+
+		shutdown, err := tracing.Setup(ctx, "replay-worker")
+		if err != nil {
+			return err
+		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			shutdown(ctx) // send the spans that are left
+		}()
 
 		slog.SetDefault(slog.Default().With("worker", *id))
 		w := worker.Worker{

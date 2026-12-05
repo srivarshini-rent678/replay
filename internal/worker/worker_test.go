@@ -16,10 +16,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/srivarshini-rent678/replay/internal/queue"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/internal/storetest"
+	"github.com/srivarshini-rent678/replay/internal/tracing"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
@@ -614,5 +618,77 @@ func TestSignals(t *testing.T) {
 		if err := st.SendSignal(ctx, id, "number", nil); !errors.Is(err, want) {
 			t.Errorf("signal to %s: got %v, want %v", id, err, want)
 		}
+	}
+}
+
+// A run that waits for a signal on one worker and finishes on another has one
+// trace: a root span with the ID stored with the run, and a span per step.
+func TestTrace(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	exporter := tracetest.NewInMemoryExporter()
+	tracer := tracing.NewProvider(sdktrace.WithSyncer(exporter)).Tracer("test")
+	fn := func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+		if _, err := workflow.Step(wctx, "a", func(context.Context) (int, error) { return 1, nil }); err != nil {
+			return nil, err
+		}
+		if _, err := workflow.WaitForSignal[int](wctx, "go"); err != nil {
+			return nil, err
+		}
+		return workflow.Step(wctx, "b", func(context.Context) (int, error) { return 2, nil })
+	}
+	id, err := st.CreateRun(ctx, "test", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, workerID := range []string{"w1", "w2"} {
+		w := Worker{ID: workerID, Store: st, Lease: lease, Tracer: tracer, Workflows: map[string]workflow.Func{"test": fn}}
+		w.Run(ctx, true)
+		if err := st.SendSignal(ctx, id, "go", json.RawMessage("1")); err != nil && workerID == "w1" {
+			t.Fatal(err)
+		}
+	}
+	run, err := st.GetRun(ctx, id)
+	if err != nil || run.Status != store.Completed {
+		t.Fatalf("got run %+v, %v; want it completed", run, err)
+	}
+	root := trace.SpanContextFromContext(tracing.RunContext(ctx, run.TraceParent))
+
+	var got []string
+	for _, s := range exporter.GetSpans() {
+		if s.SpanContext.TraceID() != root.TraceID() {
+			t.Errorf("span %s is in trace %s, want %s", s.Name, s.SpanContext.TraceID(), root.TraceID())
+		}
+		attrs := map[string]string{}
+		for _, a := range s.Attributes {
+			attrs[string(a.Key)] = a.Value.Emit()
+		}
+		if s.Name == "run test" {
+			if s.SpanContext.SpanID() != root.SpanID() || s.Parent.IsValid() || attrs["status"] != "completed" {
+				t.Errorf("root span %s, parent %v, attributes %v; want ID %s, no parent, completed",
+					s.SpanContext.SpanID(), s.Parent.SpanID(), attrs, root.SpanID())
+			}
+			got = append(got, "root")
+			continue
+		}
+		if s.Parent.SpanID() != root.SpanID() {
+			t.Errorf("span %s has parent %s, want the root %s", s.Name, s.Parent.SpanID(), root.SpanID())
+		}
+		if attrs["run_id"] != id {
+			t.Errorf("span %s has run_id %q, want %q", s.Name, attrs["run_id"], id)
+		}
+		got = append(got, fmt.Sprintf("%s %s %s token=%s replayed=%s attempt=%s",
+			s.Name, attrs["step_id"], attrs["worker_id"], attrs["fencing_token"], attrs["replayed"], attrs["attempt"]))
+	}
+	want := []string{
+		"a a#1 w1 token=1 replayed=false attempt=1",
+		"wait_for_go wait_for_go#2 w1 token=1 replayed=false attempt=1",
+		"a a#1 w2 token=2 replayed=true attempt=",
+		"wait_for_go wait_for_go#2 w2 token=2 replayed=false attempt=1",
+		"b b#3 w2 token=2 replayed=false attempt=1",
+		"root",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got spans\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

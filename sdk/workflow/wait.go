@@ -29,17 +29,18 @@ func (w *Waiting) Error() string {
 // While the run sleeps, Sleep returns a *Waiting error. Return it from the
 // workflow, as you would any step's error.
 func Sleep(ctx *Context, d time.Duration) error {
-	id, _, replayed, err := ctx.begin("sleep")
-	if err != nil || replayed {
+	s, err := ctx.begin("sleep")
+	if err != nil || s.replayed {
 		return err
 	}
-	due, fired, err := ctx.journal.Sleep(ctx.Context, id, d)
+	defer func() { s.end(ctx.err) }()
+	due, fired, err := ctx.journal.Sleep(s.ctx, s.id, d)
 	if err != nil {
-		ctx.err = fmt.Errorf("start timer %s: %w", id, err)
+		ctx.err = fmt.Errorf("start timer %s: %w", s.id, err)
 		return ctx.err
 	}
 	if !fired {
-		ctx.err = &Waiting{StepID: id, Until: due}
+		ctx.err = &Waiting{StepID: s.id, Until: due}
 		return ctx.err
 	}
 	return nil
@@ -54,19 +55,21 @@ func Sleep(ctx *Context, d time.Duration) error {
 // oldest first, and saved in the run's history, so replay returns it again.
 func WaitForSignal[T any](ctx *Context, name string) (T, error) {
 	var payload T
-	id, saved, replayed, err := ctx.begin("wait_for_" + name)
+	s, err := ctx.begin("wait_for_" + name)
 	if err != nil {
 		return payload, err
 	}
-	if !replayed {
+	saved := s.saved
+	if !s.replayed {
 		var ok bool
-		saved, ok, err = ctx.journal.ReceiveSignal(ctx.Context, id, name)
+		saved, ok, err = ctx.journal.ReceiveSignal(s.ctx, s.id, name)
 		if err != nil {
 			ctx.err = fmt.Errorf("receive signal %s: %w", name, err)
-			return payload, ctx.err
+		} else if !ok {
+			ctx.err = &Waiting{StepID: s.id, Signal: name}
 		}
-		if !ok {
-			ctx.err = &Waiting{StepID: id, Signal: name}
+		s.end(ctx.err)
+		if ctx.err != nil {
 			return payload, ctx.err
 		}
 	}

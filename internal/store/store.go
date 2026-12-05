@@ -35,6 +35,8 @@ type Run struct {
 	// "timer" or "signal:<name>" while the run waits, and empty otherwise.
 	WaitingFor string    `json:"waiting_for,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
+	// The run's W3C trace context, with the trace ID and the root span's ID.
+	TraceParent string `json:"trace_parent"`
 }
 
 // CreateRun adds a run for a worker to pick up and returns its ID.
@@ -77,7 +79,7 @@ func (s Store) Claim(ctx context.Context, workerID string, d time.Duration) (*qu
 const selectRuns = `
 	SELECT r.id, r.type, r.status, r.input, r.output,
 	       CASE WHEN t.status = 'waiting' THEN coalesce('signal:' || t.wait_signal, 'timer') ELSE '' END,
-	       r.created_at
+	       r.created_at, r.trace_parent
 	FROM workflow_runs r LEFT JOIN tasks t ON t.run_id = r.id`
 
 // GetRun returns the run, or ErrNotFound.

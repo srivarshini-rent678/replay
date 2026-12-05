@@ -12,8 +12,14 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/srivarshini-rent678/replay/internal/queue"
 	"github.com/srivarshini-rent678/replay/internal/store"
+	"github.com/srivarshini-rent678/replay/internal/tracing"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
@@ -28,6 +34,7 @@ type Worker struct {
 	Lease     time.Duration            // how long a dead worker keeps its task
 	RetryBase time.Duration            // longest delay before a step's first retry
 	LLM       workflow.LLMConfig
+	Tracer    trace.Tracer // nil means the global tracer provider's
 
 	// CrashAfter names a step. The worker kills its own process as soon as
 	// that step is saved. For crash tests and demos only.
@@ -152,7 +159,10 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	defer stop()
 	go w.heartbeat(runCtx, stop, lease)
 
-	wctx := workflow.NewContext(runCtx, run.ID, journal{w, lease}, history, w.LLM)
+	// Step spans are children of the run's root span, whichever worker runs them.
+	runCtx = tracing.RunContext(runCtx, run.TraceParent)
+	j := &journal{w: w, lease: lease, run: run, attempt: lease.Attempts + 1}
+	wctx := workflow.NewContext(runCtx, run.ID, j, history, w.LLM)
 	output, stack, err := wctx.Execute(fn, run.Input)
 	stopped := wctx.Err()
 	stop() // no heartbeat may run while the task is being finished
@@ -172,17 +182,21 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 			return stopped
 		}
 		retry, err := w.Store.FailStep(ctx, lease, stepErr, w.RetryBase, errorOutput(stepErr))
-		if err == nil {
-			slog.Warn("step failed", "run", run.ID, "err", stepErr, "retry", retry)
+		if err != nil {
+			return err
 		}
-		return err
+		slog.Warn("step failed", "run", run.ID, "err", stepErr, "retry", retry)
+		if !retry {
+			w.endRun(run, store.Failed, stepErr)
+		}
+		return nil
 	}
 
-	status := store.Completed
-	if err != nil {
+	status, failure := store.Completed, err
+	if failure != nil {
 		status = store.Failed
-		output = errorOutput(err)
-		err = w.Store.FailRun(ctx, lease, err, stack, output)
+		output = errorOutput(failure)
+		err = w.Store.FailRun(ctx, lease, failure, stack, output)
 	} else {
 		err = w.Store.CompleteRun(ctx, lease, output)
 	}
@@ -190,7 +204,25 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 		return err
 	}
 	slog.Info("run finished", "run", run.ID, "status", status, "output", string(output))
+	w.endRun(run, status, failure)
 	return nil
+}
+
+func (w *Worker) tracer() trace.Tracer {
+	if w.Tracer != nil {
+		return w.Tracer
+	}
+	return otel.Tracer("github.com/srivarshini-rent678/replay/internal/worker")
+}
+
+// endRun records the run's root span, once the run has ended.
+func (w *Worker) endRun(run store.Run, status string, failure error) {
+	tracing.EndRun(w.tracer(), run.TraceParent, "run "+run.Type, run.CreatedAt, failure,
+		attribute.String("run_id", run.ID),
+		attribute.String("workflow", run.Type),
+		attribute.String("status", status),
+		attribute.String("worker_id", w.ID),
+	)
 }
 
 // errorOutput is the output of a failed run.
@@ -199,13 +231,43 @@ func errorOutput(err error) json.RawMessage {
 	return output
 }
 
-// journal saves the steps of one run.
+// journal saves and traces the steps of one execution of a run.
 type journal struct {
-	w     *Worker
-	lease queue.Lease
+	w       *Worker
+	lease   queue.Lease
+	run     store.Run
+	attempt int // of the next step that is not replayed
 }
 
-func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMessage) error {
+func (j *journal) StartStep(ctx context.Context, stepID string, replayed bool) (context.Context, func(error)) {
+	attrs := []attribute.KeyValue{
+		attribute.String("run_id", j.run.ID),
+		attribute.String("step_id", stepID),
+		attribute.String("worker_id", j.w.ID),
+		attribute.Int64("fencing_token", j.lease.Token),
+		attribute.Bool("replayed", replayed),
+	}
+	if !replayed {
+		attrs = append(attrs, attribute.Int("attempt", j.attempt))
+	}
+	name := stepID[:strings.LastIndexByte(stepID, '#')]
+	ctx, span := j.w.tracer().Start(ctx, name, trace.WithAttributes(attrs...))
+	return ctx, func(err error) {
+		if !replayed {
+			j.attempt = 1 // saving a step starts the next one's attempts from zero
+		}
+		var waiting *workflow.Waiting
+		if errors.As(err, &waiting) {
+			span.SetAttributes(attribute.String("waiting", waiting.Error()))
+		} else if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}
+}
+
+func (j *journal) SaveStep(ctx context.Context, stepID string, result json.RawMessage) error {
 	defer j.w.pause()()
 	if err := j.w.Store.SaveStep(ctx, j.lease, stepID, result); err != nil {
 		return err
@@ -214,7 +276,7 @@ func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMes
 	return nil
 }
 
-func (j journal) Sleep(ctx context.Context, stepID string, d time.Duration) (time.Time, bool, error) {
+func (j *journal) Sleep(ctx context.Context, stepID string, d time.Duration) (time.Time, bool, error) {
 	due, fired, err := j.w.Store.Sleep(ctx, j.lease, stepID, d)
 	if fired && err == nil {
 		j.completed(stepID)
@@ -222,7 +284,7 @@ func (j journal) Sleep(ctx context.Context, stepID string, d time.Duration) (tim
 	return due, fired, err
 }
 
-func (j journal) ReceiveSignal(ctx context.Context, stepID, name string) (json.RawMessage, bool, error) {
+func (j *journal) ReceiveSignal(ctx context.Context, stepID, name string) (json.RawMessage, bool, error) {
 	payload, ok, err := j.w.Store.ReceiveSignal(ctx, j.lease, stepID, name)
 	if ok && err == nil {
 		j.completed(stepID)
@@ -231,27 +293,27 @@ func (j journal) ReceiveSignal(ctx context.Context, stepID, name string) (json.R
 }
 
 // completed is called once a step is saved.
-func (j journal) completed(stepID string) {
+func (j *journal) completed(stepID string) {
 	if name := stepID[:strings.LastIndexByte(stepID, '#')]; name == j.w.CrashAfter {
 		slog.Warn("crashing on purpose", "after_step", stepID)
 		kill()
 	}
 }
 
-func (j journal) StepReplayed(ctx context.Context, stepID string) error {
+func (j *journal) StepReplayed(ctx context.Context, stepID string) error {
 	defer j.w.pause()()
 	return j.w.Store.StepReplayed(ctx, j.lease, stepID)
 }
 
-func (j journal) LLMCalled(ctx context.Context, stepID string) error {
+func (j *journal) LLMCalled(ctx context.Context, stepID string) error {
 	return j.w.Store.LLMCalled(ctx, j.lease, stepID)
 }
 
-func (j journal) LLMReplied(ctx context.Context, stepID string, tokens int) (int, error) {
+func (j *journal) LLMReplied(ctx context.Context, stepID string, tokens int) (int, error) {
 	return j.w.Store.LLMReplied(ctx, j.lease, stepID, tokens)
 }
 
-func (j journal) TokensUsed(ctx context.Context) (int, error) {
+func (j *journal) TokensUsed(ctx context.Context) (int, error) {
 	return j.w.Store.TokensUsed(ctx, j.lease.RunID)
 }
 

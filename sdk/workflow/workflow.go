@@ -21,8 +21,12 @@ import (
 // Func is a workflow. Its return value is saved as the run's output.
 type Func func(ctx *Context, input json.RawMessage) (any, error)
 
-// Journal writes the run's history.
+// Journal writes the run's history, and traces its steps.
 type Journal interface {
+	// StartStep is called when a step starts. The returned function is called
+	// when it ends, with the error that stopped the run, if any. A replayed step
+	// ends at once.
+	StartStep(ctx context.Context, stepID string, replayed bool) (context.Context, func(err error))
 	SaveStep(ctx context.Context, stepID string, result json.RawMessage) error
 	// StepReplayed records that a step returned its saved result.
 	StepReplayed(ctx context.Context, stepID string) error
@@ -125,40 +129,54 @@ func Step[T any](ctx *Context, name string, fn func(context.Context) (T, error))
 	return result, ctx.err
 }
 
-// begin starts the next step and returns its ID. If the step finished in an
-// earlier execution, begin records the replay and returns the saved result.
-func (c *Context) begin(name string) (id string, saved json.RawMessage, replayed bool, err error) {
+// started is a step that has begun.
+type started struct {
+	id       string
+	saved    json.RawMessage // the result from history, if replayed
+	replayed bool
+	ctx      context.Context // the step's own context, for tracing
+	end      func(error)     // to call when a step that is not replayed ends
+}
+
+// begin starts the next step. If the step finished in an earlier execution,
+// begin records the replay and returns the saved result.
+func (c *Context) begin(name string) (started, error) {
 	if err := c.Err(); err != nil {
-		return "", nil, false, err
+		return started{}, err
 	}
 	c.calls++
-	id = fmt.Sprintf("%s#%d", name, c.calls)
-	c.stepID = id
+	s := started{id: fmt.Sprintf("%s#%d", name, c.calls)}
+	c.stepID = s.id
 
-	if saved, ok := c.history[id]; ok {
-		slog.Info("step from history", "step", id)
-		if err := c.journal.StepReplayed(c.Context, id); err != nil {
-			c.err = fmt.Errorf("record replay of step %s: %w", id, err)
-			return id, nil, false, c.err
+	if saved, ok := c.history[s.id]; ok {
+		slog.Info("step from history", "step", s.id)
+		ctx, end := c.journal.StartStep(c.Context, s.id, true)
+		if err := c.journal.StepReplayed(ctx, s.id); err != nil {
+			c.err = fmt.Errorf("record replay of step %s: %w", s.id, err)
 		}
-		return id, saved, true, nil
+		end(c.err)
+		s.saved, s.replayed = saved, true
+		return s, c.err
 	}
 	// Steps finish in order, so the first len(history) calls must all be saved.
 	if c.calls <= len(c.history) {
-		c.err = fmt.Errorf("workflow is not deterministic: step %s is not in the run's history", id)
-		return id, nil, false, c.err
+		c.err = fmt.Errorf("workflow is not deterministic: step %s is not in the run's history", s.id)
+		return s, c.err
 	}
-	return id, nil, false, nil
+	s.ctx, s.end = c.journal.StartStep(c.Context, s.id, false)
+	return s, nil
 }
 
 func (c *Context) step(name string, fn func(context.Context) (any, error)) (json.RawMessage, error) {
-	id, saved, replayed, err := c.begin(name)
-	if err != nil || replayed {
-		return saved, err
+	s, err := c.begin(name)
+	if err != nil || s.replayed {
+		return s.saved, err
 	}
+	defer func() { s.end(c.err) }()
+	id := s.id
 
 	slog.Info("step running", "step", id)
-	stepCtx := context.WithValue(c.Context, idempotencyKey{}, c.runID+":"+id)
+	stepCtx := context.WithValue(s.ctx, idempotencyKey{}, c.runID+":"+id)
 	result, stack, err := call(func() (any, error) { return fn(stepCtx) })
 	if err != nil {
 		if c.Context.Err() != nil {
@@ -173,7 +191,7 @@ func (c *Context) step(name string, fn func(context.Context) (any, error)) (json
 		c.err = &StepError{StepID: id, Err: err}
 		return nil, c.err
 	}
-	if err := c.journal.SaveStep(c.Context, id, raw); err != nil {
+	if err := c.journal.SaveStep(s.ctx, id, raw); err != nil {
 		c.err = fmt.Errorf("save step %s: %w", id, err)
 		return nil, c.err
 	}
