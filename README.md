@@ -36,6 +36,13 @@ Every state change of a run (started, step completed, waiting, completed,
 failed) is also published to the Redpanda topic `replay.events`, keyed by run
 ID. `make events` prints them all.
 
+`make server` also serves a read-only run viewer at http://localhost:8080/ui. It
+lists the runs and, for each run, draws a replay strip: one lane per lease,
+solid bars for steps that ran, outlined bars for steps taken from history, and
+a vermilion seam where a worker was lost. Below the strip, the journal lists
+every history event; click one to see its details. A page refreshes itself
+every 2 seconds while its run is active.
+
 The LLM is a mock by default, which picks the cheapest quote. To use a local
 model in [Ollama](https://ollama.com):
 
@@ -47,7 +54,7 @@ LLM=ollama OLLAMA_MODEL=<model> make crash-demo
 
 ```sh
 make migrate
-make server      # the HTTP API, on localhost:8080
+make server      # the HTTP API and the viewer (/ui), on localhost:8080
 make mocks       # the quotes service and ERP, on localhost:8090
 make worker
 go run ./cmd/replay start procurement
