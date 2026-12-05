@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -52,13 +51,6 @@ func LLM(ctx *Context, name, prompt string) (string, error) {
 	})
 	ctx.tokens += reply.Tokens
 	return reply.Text, err
-}
-
-// MockLLM replies with the last line of the prompt. It counts words as tokens.
-func MockLLM(_ context.Context, prompt string) (LLMReply, error) {
-	prompt = strings.TrimSpace(prompt)
-	text := prompt[strings.LastIndexByte(prompt, '\n')+1:]
-	return LLMReply{Text: text, Tokens: len(strings.Fields(prompt)) + len(strings.Fields(text))}, nil
 }
 
 // Ollama asks a model served by Ollama at the given URL.

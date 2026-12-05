@@ -4,11 +4,14 @@ package procurement
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,13 +45,37 @@ func New(url string) workflow.Func {
 	}
 }
 
+const quotesPrefix = "Quotes: "
+
 func prompt(quotes []Quote) string {
-	var b strings.Builder
-	b.WriteString("Pick the best vendor for 10 laptops. Reply with the vendor's name and nothing else.\n")
-	for _, q := range quotes {
-		fmt.Fprintf(&b, "\n%s: $%d.%02d", q.Vendor, q.PriceCents/100, q.PriceCents%100)
+	list, _ := json.Marshal(quotes) // cannot fail
+	return "Pick the vendor with the best offer for 10 laptops. Prices are in cents.\n" +
+		"Reply with the vendor's name and nothing else.\n" +
+		quotesPrefix + string(list)
+}
+
+// MockLLM stands in for a language model in tests and demos. It picks the
+// lowest-priced quote in the prompt, whatever their order, and counts words as
+// tokens.
+func MockLLM(_ context.Context, prompt string) (workflow.LLMReply, error) {
+	var quotes []Quote
+	for _, line := range strings.Split(prompt, "\n") {
+		if list, ok := strings.CutPrefix(line, quotesPrefix); ok {
+			if err := json.Unmarshal([]byte(list), &quotes); err != nil {
+				return workflow.LLMReply{}, fmt.Errorf("mock LLM: %w", err)
+			}
+		}
 	}
-	return b.String()
+	if len(quotes) == 0 {
+		return workflow.LLMReply{}, errors.New("mock LLM: no quotes in the prompt")
+	}
+	best := slices.MinFunc(quotes, func(a, b Quote) int {
+		return cmp.Or(cmp.Compare(a.PriceCents, b.PriceCents), strings.Compare(a.Vendor, b.Vendor))
+	})
+	return workflow.LLMReply{
+		Text:   best.Vendor,
+		Tokens: len(strings.Fields(prompt)) + 1,
+	}, nil
 }
 
 // picked returns the quote of the vendor that the reply names.
