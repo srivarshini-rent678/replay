@@ -1,0 +1,73 @@
+{{define "title"}}run {{.Run.ID}}{{end}}
+
+{{define "main"}}
+<section class="run-head">
+  <h1 class="mono">{{.Run.ID}}</h1>
+  <p class="facts">
+    <span>{{.Run.Type}}</span>
+    <span>{{template "status" .Run}}</span>
+    <span class="mono">v{{.Version}}</span>
+    <span>{{.Saved}}</span>
+    {{if .TraceURL}}<a href="{{.TraceURL}}">trace in Jaeger</a>{{end}}
+  </p>
+</section>
+
+{{with .Strip}}
+<div class="strip">
+<svg width="{{.Width}}" height="{{.Height}}" viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="Replay strip: one lane per lease">
+  {{range .Lanes}}<text class="lane-label" x="{{.X}}" y="{{.Y}}">{{.Label}}</text>
+  {{end}}
+  {{range .Bars}}<g class="bar{{if .Hollow}} hollow{{end}}"><title>{{.Title}}</title>
+    <rect x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="18" rx="2"/>
+    <text x="{{add .X 7}}" y="{{add .Y 13}}">{{.Label}}</text></g>
+  {{end}}
+  {{range .Waits}}<g class="wait{{if .Timer}} timer{{end}}"><title>waiting for {{if .Timer}}a timer{{else}}a signal{{end}}</title>
+    <rect x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="18" rx="2"/>
+    <text x="{{add .X 7}}" y="{{add .Y 13}}">{{.Label}}</text></g>
+  {{end}}
+  {{range .Ticks}}<g class="tick"><title>{{.Title}}</title><rect x="{{.X}}" y="{{.Y}}" width="3" height="18"/></g>
+  {{end}}
+  {{range .Notes}}<text class="note" x="{{.X}}" y="{{.Y}}">{{.Label}}</text>
+  {{end}}
+  {{range .Seams}}<g class="seam"><title>lease lost: {{.Label}}</title>
+    <line x1="{{.X}}" y1="{{.Y1}}" x2="{{.X}}" y2="{{.Y2}}"/>
+    <text x="{{.X}}" y="12" text-anchor="middle">{{.Label}}</text></g>
+  {{end}}
+  {{with .End}}<circle class="end{{if .Failed}} failed{{end}}" cx="{{.X}}" cy="{{.Y}}" r="3"><title>{{if .Failed}}failed{{else}}completed{{end}}</title></circle>{{end}}
+</svg>
+</div>
+{{end}}
+
+<table class="ledger journal">
+<thead><tr>
+  <th class="r">seq</th><th>step</th><th>kind</th><th>worker · token</th><th class="r">duration</th><th>result</th>
+</tr></thead>
+<tbody>
+{{range .Journal}}
+<tr data-seq="{{.Seq}}" tabindex="0"{{if .Failure}} class="failure"{{end}}>
+  <td class="mono r">{{.Seq}}</td>
+  <td class="mono">{{.Step}}</td>
+  <td class="mono">{{.Kind}}</td>
+  <td class="mono">{{.Lease}}</td>
+  <td class="mono r">{{.Duration}}</td>
+  <td class="mono preview">{{.Preview}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+
+{{range .Journal}}
+<template id="detail-{{.Seq}}">
+  <h2><span class="mono">{{.Seq}}</span> {{.Kind}}{{if .Step}} <span class="mono">{{.Step}}</span>{{end}}</h2>
+  <dl>
+    {{with .Detail.Origin}}<dt>result</dt><dd>{{.}}</dd>{{end}}
+    {{with .Detail.Attempt}}<dt>attempt</dt><dd class="mono">{{.}}</dd>{{end}}
+    <dt>worker</dt><dd class="mono">{{.Detail.Worker}}</dd>
+    <dt>fencing token</dt><dd class="mono">{{.Detail.Token}}</dd>
+    {{with .Detail.Key}}<dt>idempotency key</dt><dd class="mono">{{.}}</dd>{{end}}
+  </dl>
+  <h3>input</h3><pre>{{.Detail.Input}}</pre>
+  <h3>output</h3><pre>{{.Detail.Output}}</pre>
+</template>
+{{end}}
+{{end}}

@@ -31,7 +31,7 @@ var staticFiles embed.FS
 var funcs = template.FuncMap{
 	"duration": formatDuration,
 	"time":     func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
-	"clock":    func(t time.Time) string { return t.Local().Format("15:04:05.000") },
+	"add":      func(a, b int) int { return a + b },
 }
 
 // page parses the layout with one page's template.
@@ -39,7 +39,10 @@ func page(name string) *template.Template {
 	return template.Must(template.New("").Funcs(funcs).ParseFS(templateFiles, "templates/layout.html", "templates/"+name))
 }
 
-var runsPage = page("runs.html")
+var (
+	runsPage = page("runs.html")
+	runPage  = page("run.html")
+)
 
 // Handler serves the viewer under /ui.
 func Handler(st store.Store) http.Handler {
@@ -66,6 +69,14 @@ func Handler(st store.Store) http.Handler {
 		render(w, runsPage, map[string]any{
 			"Overview": o, "Runs": runs, "Filters": filters, "Status": status, "Active": active,
 		})
+	})
+	mux.HandleFunc("GET /ui/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		v, err := loadRun(r.Context(), st, r.PathValue("id"))
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		render(w, runPage, v)
 	})
 	return mux
 }
