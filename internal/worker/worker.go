@@ -53,6 +53,7 @@ func (w *Worker) Run(ctx context.Context, drain bool) {
 	defer stop()
 	go w.reap(ctx)
 	go w.wakeTimers(ctx)
+	go w.announce(ctx)
 
 	for ctx.Err() == nil {
 		lease, err := w.Store.Claim(ctx, w.ID, w.Lease)
@@ -93,6 +94,29 @@ func (w *Worker) reap(ctx context.Context) {
 			slog.Error("reap expired leases", "err", err)
 		} else if n > 0 {
 			slog.Warn("expired leases returned to the queue", "tasks", n)
+		}
+	}
+}
+
+// presenceInterval is how often a worker says it is alive.
+const presenceInterval = 2 * time.Second
+
+// announce records that the worker is alive until ctx ends, and then that it
+// has gone.
+func (w *Worker) announce(ctx context.Context) {
+	tick := time.NewTicker(presenceInterval)
+	defer tick.Stop()
+	for {
+		if err := w.Store.WorkerSeen(ctx, w.ID); err != nil && ctx.Err() == nil {
+			slog.Error("record presence", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			gone, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			w.Store.WorkerGone(gone, w.ID)
+			return
+		case <-tick.C:
 		}
 	}
 }

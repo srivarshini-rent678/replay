@@ -23,6 +23,7 @@ import (
 	"github.com/srivarshini-rent678/replay/internal/outbox"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/internal/tracing"
+	"github.com/srivarshini-rent678/replay/internal/ui"
 	"github.com/srivarshini-rent678/replay/internal/worker"
 	"github.com/srivarshini-rent678/replay/migrations"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
@@ -35,7 +36,7 @@ const usage = `usage: replay <command>
                  -drain       exit once every run has finished or waits for a signal
                  -id name     worker name (default: host name and process ID)
                  -lease 10s   how long a dead worker keeps its run
-  server         serve the HTTP API
+  server         serve the HTTP API, and the run viewer at /ui
                  -addr localhost:8080
   mocks          serve the quotes service and ERP used by the procurement example
                  -addr localhost:8090
@@ -223,7 +224,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fs := flag.NewFlagSet("server", flag.ExitOnError)
 		addr := fs.String("addr", "localhost:8080", "")
 		fs.Parse(args)
-		return serve(ctx, *addr, api.Handler(st, workflowTypes()))
+		return serve(ctx, *addr, ui.Routes(api.Handler(st, workflowTypes()), ui.Handler(st)))
 	case "mocks":
 		fs := flag.NewFlagSet("mocks", flag.ExitOnError)
 		addr := fs.String("addr", "localhost:8090", "")

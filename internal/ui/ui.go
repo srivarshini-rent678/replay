@@ -1,0 +1,115 @@
+// Package ui serves the run viewer: a read-only web page that shows each run's
+// history, where a worker was lost, and which steps came from history instead
+// of running again.
+//
+//	GET /ui              the runs, filtered by ?status=
+//	GET /ui/runs/{id}    one run: its replay strip and its journal
+//	GET /ui/static/...   CSS, JavaScript and fonts
+package ui
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/srivarshini-rent678/replay/internal/store"
+)
+
+//go:embed templates/*.html
+var templateFiles embed.FS
+
+//go:embed static
+var staticFiles embed.FS
+
+var funcs = template.FuncMap{
+	"duration": formatDuration,
+	"time":     func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
+	"clock":    func(t time.Time) string { return t.Local().Format("15:04:05.000") },
+}
+
+// page parses the layout with one page's template.
+func page(name string) *template.Template {
+	return template.Must(template.New("").Funcs(funcs).ParseFS(templateFiles, "templates/layout.html", "templates/"+name))
+}
+
+var runsPage = page("runs.html")
+
+// Handler serves the viewer under /ui.
+func Handler(st store.Store) http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(staticFiles, "static") // cannot fail
+	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(static)))
+	mux.HandleFunc("GET /ui", func(w http.ResponseWriter, r *http.Request) {
+		status := r.URL.Query().Get("status")
+		if !slices.Contains(filters, status) {
+			http.Error(w, "unknown status", http.StatusBadRequest)
+			return
+		}
+		o, err := loadOverview(r.Context(), st)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		runs, err := loadRuns(r.Context(), st, status)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		active := o.Running+o.Waiting > 0
+		render(w, runsPage, map[string]any{
+			"Overview": o, "Runs": runs, "Filters": filters, "Status": status, "Active": active,
+		})
+	})
+	return mux
+}
+
+// Routes serves the viewer under /ui, redirects / to it, and sends every
+// other request to the API.
+func Routes(api, viewer http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", api)
+	mux.Handle("/ui", viewer)
+	mux.Handle("/ui/", viewer)
+	mux.Handle("GET /{$}", http.RedirectHandler("/ui", http.StatusFound))
+	return mux
+}
+
+func render(w http.ResponseWriter, t *template.Template, data any) {
+	var buf bytes.Buffer
+	if err := t.ExecuteTemplate(&buf, "layout", data); err != nil {
+		serverError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(buf.Bytes())
+}
+
+func serverError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "run not found", http.StatusNotFound)
+		return
+	}
+	slog.Error("ui", "err", err)
+	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+// formatDuration is short and readable: 340ms, 3.2s, 2m05s, 1h02m.
+func formatDuration(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	case d < time.Hour:
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+}

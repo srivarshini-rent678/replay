@@ -1,0 +1,25 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{template "title" .}} · replay</title>
+<link rel="preload" href="/ui/static/fonts/IBMPlexSans-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/ui/static/fonts/IBMPlexMono-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/ui/static/style.css">
+<script src="/ui/static/app.js" defer></script>
+</head>
+<body data-active="{{.Active}}">
+<div id="live">
+<header class="top">
+  <a class="wordmark" href="/ui">re<span class="bar">|</span>play</a>
+  <span class="meta"><span class="num">{{.Overview.WorkersOnline}}</span> {{if eq .Overview.WorkersOnline 1}}worker{{else}}workers{{end}} online</span>
+  <span class="meta">queue depth <span class="num">{{.Overview.QueueDepth}}</span></span>
+</header>
+<main>
+{{template "main" .}}
+</main>
+</div>
+</body>
+</html>
+{{end}}
