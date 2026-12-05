@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"time"
 )
 
 // Func is a workflow. Its return value is saved as the run's output.
@@ -27,6 +28,10 @@ type Journal interface {
 	StepReplayed(ctx context.Context, stepID string) error
 	// LLMCalled records that a step is about to call a language model.
 	LLMCalled(ctx context.Context, stepID string) error
+	// Sleep starts the step's timer, due d from now, unless it was started
+	// before, and returns when it is due. If it is due, Sleep completes the step
+	// and returns fired.
+	Sleep(ctx context.Context, stepID string, d time.Duration) (due time.Time, fired bool, err error)
 }
 
 // Context carries one execution of a run. Call its steps one at a time, from
@@ -112,26 +117,36 @@ func Step[T any](ctx *Context, name string, fn func(context.Context) (T, error))
 	return result, ctx.err
 }
 
-func (c *Context) step(name string, fn func(context.Context) (any, error)) (json.RawMessage, error) {
+// begin starts the next step and returns its ID. If the step finished in an
+// earlier execution, begin records the replay and returns the saved result.
+func (c *Context) begin(name string) (id string, saved json.RawMessage, replayed bool, err error) {
 	if err := c.Err(); err != nil {
-		return nil, err
+		return "", nil, false, err
 	}
 	c.calls++
-	id := fmt.Sprintf("%s#%d", name, c.calls)
+	id = fmt.Sprintf("%s#%d", name, c.calls)
 	c.stepID = id
 
 	if saved, ok := c.history[id]; ok {
 		slog.Info("step from history", "step", id)
 		if err := c.journal.StepReplayed(c.Context, id); err != nil {
 			c.err = fmt.Errorf("record replay of step %s: %w", id, err)
-			return nil, c.err
+			return id, nil, false, c.err
 		}
-		return saved, nil
+		return id, saved, true, nil
 	}
 	// Steps finish in order, so the first len(history) calls must all be saved.
 	if c.calls <= len(c.history) {
 		c.err = fmt.Errorf("workflow is not deterministic: step %s is not in the run's history", id)
-		return nil, c.err
+		return id, nil, false, c.err
+	}
+	return id, nil, false, nil
+}
+
+func (c *Context) step(name string, fn func(context.Context) (any, error)) (json.RawMessage, error) {
+	id, saved, replayed, err := c.begin(name)
+	if err != nil || replayed {
+		return saved, err
 	}
 
 	slog.Info("step running", "step", id)

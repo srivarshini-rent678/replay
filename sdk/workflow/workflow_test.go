@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 )
 
 type memJournal map[string]json.RawMessage
@@ -16,6 +17,15 @@ func (j memJournal) SaveStep(_ context.Context, id string, result json.RawMessag
 
 func (memJournal) StepReplayed(context.Context, string) error { return nil }
 func (memJournal) LLMCalled(context.Context, string) error    { return nil }
+
+// Sleep fires timers of zero length at once, and no others.
+func (j memJournal) Sleep(_ context.Context, id string, d time.Duration) (time.Time, bool, error) {
+	if d > 0 {
+		return time.Now().Add(d), false, nil
+	}
+	j[id] = json.RawMessage("null")
+	return time.Now(), true, nil
+}
 
 func value(v int) func(context.Context) (int, error) {
 	return func(context.Context) (int, error) { return v, nil }
@@ -69,4 +79,35 @@ func TestStepErrorStopsRun(t *testing.T) {
 	if _, err := Step(ctx, "next", value(1)); !errors.Is(err, boom) {
 		t.Fatalf("got %v, want the first step's error", err)
 	}
+}
+
+func TestSleep(t *testing.T) {
+	saved := memJournal{}
+	ctx := NewContext(context.Background(), "run", saved, nil, LLMConfig{})
+	if err := Sleep(ctx, 0); err != nil {
+		t.Fatalf("zero sleep: %v", err)
+	}
+	err := Sleep(ctx, time.Hour)
+	var waiting *Waiting
+	if !errors.As(err, &waiting) || waiting.StepID != "sleep#2" {
+		t.Fatalf("got %v, want the run to wait for sleep#2", err)
+	}
+	if _, err := Step(ctx, "next", value(1)); err != waiting {
+		t.Errorf("step after a sleep: got %v, want %v", err, waiting)
+	}
+
+	// Once the timer has fired, replay passes it without asking the journal.
+	saved["sleep#2"] = json.RawMessage("null")
+	replay := NewContext(context.Background(), "run", noSleep{saved}, saved, LLMConfig{})
+	for range 2 {
+		if err := Sleep(replay, time.Hour); err != nil {
+			t.Fatalf("replay: %v", err)
+		}
+	}
+}
+
+type noSleep struct{ memJournal }
+
+func (noSleep) Sleep(context.Context, string, time.Duration) (time.Time, bool, error) {
+	panic("timer started again")
 }
