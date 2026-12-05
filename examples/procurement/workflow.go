@@ -1,5 +1,6 @@
 // Package procurement is an example workflow that buys laptops: it gets quotes,
-// lets a language model pick a vendor, and creates a purchase order.
+// lets a language model pick a vendor, waits for a manager's approval, and
+// creates a purchase order.
 package procurement
 
 import (
@@ -39,7 +40,11 @@ func New(url string) workflow.Func {
 		}
 		quote, _ := picked(quotes, reply)
 
-		// TODO(milestone 4): wait for a manager's approval.
+		// The run waits here, without a worker, until the "approval" signal.
+		// Its payload is not used.
+		if _, err := workflow.WaitForSignal[json.RawMessage](ctx, "approval"); err != nil {
+			return nil, err
+		}
 
 		return workflow.Step(ctx, "create_po", func(ctx context.Context) (Order, error) {
 			return call[Order](ctx, "POST", url+"/orders", quote)

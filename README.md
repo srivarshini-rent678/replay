@@ -15,7 +15,8 @@ make crash-demo
 ```
 
 The demo runs a [procurement workflow](examples/procurement/workflow.go): get
-quotes, let an LLM pick a vendor, create a purchase order. The first worker is
+quotes, let an LLM pick a vendor, wait for a manager's approval, create a
+purchase order. The demo approves the run in advance. The first worker is
 killed right after the LLM step. A second worker takes over and finishes the
 run. At the end, the demo prints the run's history, the number of purchase
 orders and the number of LLM calls. Both numbers should be 1.
@@ -39,5 +40,3 @@ which need Docker; they include a crash after each step of the workflow.
 - Workflow code must be deterministic, and must not change while a run is in
   progress.
 - Panics in goroutines started by a step are not caught and crash the worker.
-- Workflows cannot wait for timers or signals yet, so the procurement workflow
-  has no approval step.

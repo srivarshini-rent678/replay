@@ -65,17 +65,28 @@ func finishAfterCrash(t *testing.T, st store.Store, runID, dbURL, mocksURL strin
 	}
 }
 
+// approvedRun starts a procurement run and approves it in advance.
+func approvedRun(t *testing.T, st store.Store) string {
+	t.Helper()
+	ctx := context.Background()
+	id, err := st.CreateRun(ctx, "procurement", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SendSignal(ctx, id, "approval", nil); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestCrashAfterEachStep(t *testing.T) {
 	st, dbURL := storetest.New(t)
 	ctx := context.Background()
-	for _, step := range []string{"get_quotes", "llm_pick_vendor", "create_po"} {
+	for _, step := range []string{"get_quotes", "llm_pick_vendor", "wait_for_approval", "create_po"} {
 		t.Run(step, func(t *testing.T) {
 			mocks := httptest.NewServer(procurement.Mocks())
 			defer mocks.Close()
-			id, err := st.CreateRun(ctx, "procurement", json.RawMessage("null"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			id := approvedRun(t, st)
 			out, err := workerCmd(dbURL, mocks.URL, "REPLAY_CRASH_AFTER="+step).CombinedOutput()
 			if err == nil {
 				t.Fatalf("worker did not crash: %s", out)
@@ -97,10 +108,7 @@ func TestCrashAfterEachStep(t *testing.T) {
 // order.
 func TestCrashBeforeOrderIsSaved(t *testing.T) {
 	st, dbURL := storetest.New(t)
-	id, err := st.CreateRun(context.Background(), "procurement", json.RawMessage("null"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := approvedRun(t, st)
 
 	ordered := make(chan struct{})
 	var posts atomic.Int32
