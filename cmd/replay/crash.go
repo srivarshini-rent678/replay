@@ -109,6 +109,10 @@ func crashDemo(ctx context.Context, st store.Store) error {
 	if err != nil {
 		return err
 	}
+	if err := st.SendSignal(ctx, runID, "approval", nil); err != nil {
+		return err
+	}
+	fmt.Println("--- the run is approved in advance, so it does not wait")
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -149,7 +153,7 @@ func crashDemo(ctx context.Context, st store.Store) error {
 
 	fmt.Printf("\nHistory of run %s\n", runID)
 	for _, e := range history {
-		fmt.Printf("%3d  %-15s %-18s %s\n", e.Seq, e.Kind, e.StepID, e.Payload)
+		fmt.Printf("%3d  %-15s %-20s %s\n", e.Seq, e.Kind, e.StepID, e.Payload)
 	}
 	fmt.Printf("\nRun status:      %s\nPurchase orders: %d\nLLM calls:       %d\n", run.Status, orders.Count, llmCalls(history))
 	if run.Status != store.Completed {
