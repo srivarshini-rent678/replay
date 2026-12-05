@@ -120,6 +120,22 @@ func backoff(base time.Duration, attempts int) time.Duration {
 	return time.Duration(rand.Int64N(int64(min(d, maxBackoff)) + 1))
 }
 
+// Wait releases the task until WakeTimers returns it to the queue.
+func (l Lease) Wait(ctx context.Context, db DB) error {
+	return l.update(ctx, db, `status = 'waiting'`)
+}
+
+// WakeTimers returns the waiting tasks whose timer is due to the queue, and
+// reports how many.
+func WakeTimers(ctx context.Context, db DB) (int64, error) {
+	tag, err := db.Exec(ctx, `
+		UPDATE tasks SET status = 'pending', run_at = now()
+		WHERE status = 'waiting' AND run_id IN (
+			SELECT run_id FROM timers WHERE fired_at IS NULL AND due_at <= now()
+		)`)
+	return tag.RowsAffected(), err
+}
+
 // Done marks the task as finished for good.
 func (l Lease) Done(ctx context.Context, db DB) error {
 	return l.update(ctx, db, `status = 'done'`)
@@ -137,7 +153,7 @@ func Reap(ctx context.Context, db DB) (int64, error) {
 	return tag.RowsAffected(), err
 }
 
-// Empty reports whether every task is done.
+// Empty reports whether every task is done. A sleeping run's task is not.
 func Empty(ctx context.Context, db DB) (bool, error) {
 	var empty bool
 	err := db.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM tasks WHERE status <> 'done')`).Scan(&empty)

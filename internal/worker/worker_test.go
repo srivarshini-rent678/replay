@@ -463,3 +463,64 @@ func TestResumeAfterKill(t *testing.T) {
 		t.Errorf("got history %q, %v; want %q", events, err, want)
 	}
 }
+
+// A sleeping run holds no worker: one worker finishes another run while the
+// first one sleeps, and then resumes the first.
+func TestSleepReleasesWorker(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	const nap = 1500 * time.Millisecond
+	var order []string
+	ran := func(name string) func(context.Context) (int, error) {
+		return func(context.Context) (int, error) {
+			order = append(order, name)
+			return 0, nil
+		}
+	}
+	w := Worker{ID: "worker", Store: st, Lease: lease, Workflows: map[string]workflow.Func{
+		"sleepy": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			if _, err := workflow.Step(wctx, "before", ran("before")); err != nil {
+				return nil, err
+			}
+			if err := workflow.Sleep(wctx, nap); err != nil {
+				return nil, err
+			}
+			return workflow.Step(wctx, "after", ran("after"))
+		},
+		"quick": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			return workflow.Step(wctx, "quick", ran("quick"))
+		},
+	}}
+	sleepy, err := st.CreateRun(ctx, "sleepy", json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateRun(ctx, "quick", json.RawMessage("null")); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	w.Run(ctx, true)
+
+	if want := []string{"before", "quick", "after"}; !slices.Equal(order, want) {
+		t.Errorf("steps ran in order %v, want %v", order, want)
+	}
+	if elapsed := time.Since(start); elapsed < nap {
+		t.Errorf("run finished after %v, sooner than its %v sleep", elapsed, nap)
+	}
+	if run, err := st.GetRun(ctx, sleepy); err != nil || run.Status != store.Completed {
+		t.Errorf("got run %+v, %v; want it completed", run, err)
+	}
+	history, err := st.History(ctx, sleepy)
+	var kinds []string
+	for _, e := range history {
+		kinds = append(kinds, strings.TrimSpace(e.Kind+" "+e.StepID))
+	}
+	want := []string{
+		"lease.acquired", "step.completed before#1", "run.waiting sleep#2",
+		"lease.acquired", "step.replayed before#1", "step.completed sleep#2", "step.completed after#3",
+	}
+	if err != nil || !slices.Equal(kinds, want) {
+		t.Errorf("got history %q, %v; want %q", kinds, err, want)
+	}
+}

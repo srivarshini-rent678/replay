@@ -45,6 +45,7 @@ func (w *Worker) Run(ctx context.Context, drain bool) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	go w.reap(ctx)
+	go w.wakeTimers(ctx)
 
 	for ctx.Err() == nil {
 		lease, err := w.Store.Claim(ctx, w.ID, w.Lease)
@@ -85,6 +86,22 @@ func (w *Worker) reap(ctx context.Context) {
 			slog.Error("reap expired leases", "err", err)
 		} else if n > 0 {
 			slog.Warn("expired leases returned to the queue", "tasks", n)
+		}
+	}
+}
+
+// wakeTimers returns sleeping runs to the queue when their timer is due.
+func (w *Worker) wakeTimers(ctx context.Context) {
+	tick := time.NewTicker(pollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if _, err := queue.WakeTimers(ctx, w.Store.DB); err != nil && ctx.Err() == nil {
+			slog.Error("wake timers", "err", err)
 		}
 	}
 }
@@ -141,6 +158,14 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	stop() // no heartbeat may run while the task is being finished
 
 	// The error that stopped the run counts even if the workflow ignored it.
+	var waiting *workflow.Waiting
+	if errors.As(stopped, &waiting) {
+		if err := w.Store.Suspend(ctx, lease, waiting); err != nil {
+			return err
+		}
+		slog.Info("run waiting", "run", run.ID, "reason", waiting)
+		return nil
+	}
 	if stopped != nil {
 		var stepErr *workflow.StepError
 		if !errors.As(stopped, &stepErr) {
@@ -185,11 +210,24 @@ func (j journal) SaveStep(ctx context.Context, stepID string, result json.RawMes
 	if err := j.w.Store.SaveStep(ctx, j.lease, stepID, result); err != nil {
 		return err
 	}
+	j.completed(stepID)
+	return nil
+}
+
+func (j journal) Sleep(ctx context.Context, stepID string, d time.Duration) (time.Time, bool, error) {
+	due, fired, err := j.w.Store.Sleep(ctx, j.lease, stepID, d)
+	if fired && err == nil {
+		j.completed(stepID)
+	}
+	return due, fired, err
+}
+
+// completed is called once a step is saved.
+func (j journal) completed(stepID string) {
 	if name := stepID[:strings.LastIndexByte(stepID, '#')]; name == j.w.CrashAfter {
 		slog.Warn("crashing on purpose", "after_step", stepID)
 		kill()
 	}
-	return nil
 }
 
 func (j journal) StepReplayed(ctx context.Context, stepID string) error {

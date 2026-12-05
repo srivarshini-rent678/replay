@@ -135,6 +135,47 @@ func (s Store) record(ctx context.Context, l queue.Lease, stepID, kind string) e
 	})
 }
 
+// Sleep starts the step's timer, due d from now, unless it was started before,
+// and returns when it is due. If it is due, Sleep completes the step.
+func (s Store) Sleep(ctx context.Context, l queue.Lease, stepID string, d time.Duration) (due time.Time, fired bool, err error) {
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := l.ResetAttempts(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO timers (run_id, step_id, due_at) VALUES ($1, $2, now() + $3::interval)
+			ON CONFLICT DO NOTHING`, l.RunID, stepID, d)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT due_at, due_at <= now() FROM timers WHERE run_id = $1 AND step_id = $2`,
+			l.RunID, stepID).Scan(&due, &fired)
+		if err != nil || !fired {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE timers SET fired_at = now() WHERE run_id = $1 AND step_id = $2`, l.RunID, stepID)
+		if err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, l.RunID, stepID, "step.completed", json.RawMessage("null"))
+	})
+	return due, fired, err
+}
+
+// Suspend releases a run that waits for its timer.
+func (s Store) Suspend(ctx context.Context, l queue.Lease, waiting *workflow.Waiting) error {
+	payload, err := json.Marshal(map[string]any{"until": waiting.Until})
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := l.Wait(ctx, tx); err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, l.RunID, waiting.StepID, "run.waiting", payload)
+	})
+}
+
 // FailStep records a failed attempt at a step. The run is retried after a
 // backoff or fails with the given output, if the step has no attempts left or
 // went over the token budget.
