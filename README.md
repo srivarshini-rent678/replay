@@ -58,8 +58,8 @@ go run ./cmd/replay show <run>
 
 Run each long-running command in its own terminal. `go run ./cmd/replay` lists
 every command. `make test` runs the tests, which need Docker; they include a
-crash after each step of the workflow, and a worker killed while a run waits
-for approval.
+crash after each step of the workflow, a worker killed while a run waits
+for approval, and runs whose events must all reach Redpanda in order.
 
 ## Known limits
 
