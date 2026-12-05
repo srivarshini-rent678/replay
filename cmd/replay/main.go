@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/srivarshini-rent678/replay/examples/procurement"
+	"github.com/srivarshini-rent678/replay/internal/api"
 	"github.com/srivarshini-rent678/replay/internal/store"
 	"github.com/srivarshini-rent678/replay/internal/worker"
 	"github.com/srivarshini-rent678/replay/migrations"
@@ -31,6 +32,8 @@ const usage = `usage: replay <command>
                  -drain       exit once every run has finished or waits for a signal
                  -id name     worker name (default: host name and process ID)
                  -lease 10s   how long a dead worker keeps its run
+  server         serve the HTTP API
+                 -addr localhost:8080
   mocks          serve the quotes service and ERP used by the procurement example
                  -addr localhost:8090
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
@@ -119,17 +122,16 @@ func run(ctx context.Context, cmd string, args []string) error {
 		}
 		w.Run(ctx, *drain)
 		return nil
+	case "server":
+		fs := flag.NewFlagSet("server", flag.ExitOnError)
+		addr := fs.String("addr", "localhost:8080", "")
+		fs.Parse(args)
+		return serve(ctx, *addr, api.Handler(st, workflowTypes()))
 	case "mocks":
 		fs := flag.NewFlagSet("mocks", flag.ExitOnError)
 		addr := fs.String("addr", "localhost:8090", "")
 		fs.Parse(args)
-		srv := http.Server{Addr: *addr, Handler: procurement.Mocks()}
-		context.AfterFunc(ctx, func() { srv.Close() })
-		slog.Info("serving mocks", "addr", *addr)
-		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-		return nil
+		return serve(ctx, *addr, procurement.Mocks())
 	case "crash-m2":
 		return crashM2(ctx, st)
 	case "crash-demo":
@@ -137,6 +139,17 @@ func run(ctx context.Context, cmd string, args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
+}
+
+// serve serves HTTP until ctx ends.
+func serve(ctx context.Context, addr string, h http.Handler) error {
+	srv := http.Server{Addr: addr, Handler: h}
+	context.AfterFunc(ctx, func() { srv.Close() })
+	slog.Info("serving", "addr", addr)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 func llmConfig() (workflow.LLMConfig, error) {

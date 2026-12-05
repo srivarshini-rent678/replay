@@ -27,11 +27,14 @@ const (
 type Store struct{ DB *pgxpool.Pool }
 
 type Run struct {
-	ID     string
-	Type   string
-	Status string
-	Input  json.RawMessage
-	Output json.RawMessage // nil until the run ends
+	ID     string          `json:"id"`
+	Type   string          `json:"workflow"`
+	Status string          `json:"status"`
+	Input  json.RawMessage `json:"input"`
+	Output json.RawMessage `json:"output,omitempty"` // nil until the run ends
+	// "timer" or "signal:<name>" while the run waits, and empty otherwise.
+	WaitingFor string    `json:"waiting_for,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // CreateRun adds a run for a worker to pick up and returns its ID.
@@ -71,12 +74,23 @@ func (s Store) Claim(ctx context.Context, workerID string, d time.Duration) (*qu
 	return l, err
 }
 
+const selectRuns = `
+	SELECT r.id, r.type, r.status, r.input, r.output,
+	       CASE WHEN t.status = 'waiting' THEN coalesce('signal:' || t.wait_signal, 'timer') ELSE '' END,
+	       r.created_at
+	FROM workflow_runs r LEFT JOIN tasks t ON t.run_id = r.id`
+
+// GetRun returns the run, or ErrNotFound.
 func (s Store) GetRun(ctx context.Context, id string) (Run, error) {
-	var r Run
-	err := s.DB.QueryRow(ctx,
-		`SELECT id, type, status, input, output FROM workflow_runs WHERE id = $1`, id).
-		Scan(&r.ID, &r.Type, &r.Status, &r.Input, &r.Output)
-	return r, err
+	rows, _ := s.DB.Query(ctx, selectRuns+` WHERE r.id = $1`, id)
+	r, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Run])
+	return r, notFound(err)
+}
+
+// ListRuns returns the latest runs, newest first.
+func (s Store) ListRuns(ctx context.Context, limit int) ([]Run, error) {
+	rows, _ := s.DB.Query(ctx, selectRuns+` ORDER BY r.created_at DESC, r.id LIMIT $1`, limit)
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Run])
 }
 
 // StepResults returns the saved result of every finished step, by step ID.
@@ -95,16 +109,17 @@ func (s Store) StepResults(ctx context.Context, runID string) (map[string]json.R
 
 // Event is one entry in a run's history.
 type Event struct {
-	Seq     int64
-	StepID  string // empty if the event is about the whole run
-	Kind    string
-	Payload json.RawMessage
+	Seq     int64           `json:"seq"`
+	StepID  string          `json:"step_id,omitempty"` // empty if the event is about the whole run
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
+	Time    time.Time       `json:"time"`
 }
 
 // History returns the run's events, oldest first.
 func (s Store) History(ctx context.Context, runID string) ([]Event, error) {
 	rows, _ := s.DB.Query(ctx,
-		`SELECT seq, step_id, kind, payload FROM history_events WHERE run_id = $1 ORDER BY seq`, runID)
+		`SELECT seq, step_id, kind, payload, created_at FROM history_events WHERE run_id = $1 ORDER BY seq`, runID)
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Event])
 }
 
