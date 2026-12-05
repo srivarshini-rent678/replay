@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/srivarshini-rent678/replay/examples/procurement"
-	"github.com/srivarshini-rent678/replay/internal/queue"
 	"github.com/srivarshini-rent678/replay/internal/store"
 )
 
@@ -89,21 +86,13 @@ func crashDemo(ctx context.Context, st store.Store) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // a real LLM can be slow
 	defer cancel()
 
-	// A worker takes whatever run is due, so another one could crash instead.
-	if idle, err := queue.Idle(ctx, st.DB); err != nil {
+	if err := requireIdle(ctx, st); err != nil {
 		return err
-	} else if !idle {
-		return errors.New("other runs are unfinished; run `go run ./cmd/replay mocks` in one terminal, " +
-			"`make worker ARGS=-drain` in another, and try again")
 	}
-
-	mocks, err := net.Listen("tcp", "localhost:0")
+	mocksURL, err := serveLocal(procurement.Mocks())
 	if err != nil {
 		return err
 	}
-	defer mocks.Close()
-	go http.Serve(mocks, procurement.Mocks())
-	mocksURL := "http://" + mocks.Addr().String()
 
 	runID, err := st.CreateRun(ctx, "procurement", json.RawMessage("null"))
 	if err != nil {
@@ -141,21 +130,14 @@ func crashDemo(ctx context.Context, st store.Store) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.Get(mocksURL + "/orders/count")
+	orders, err := orderCount(ctx, mocksURL)
 	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	var orders struct{ Count int }
-	if err := json.NewDecoder(resp.Body).Decode(&orders); err != nil {
 		return err
 	}
 
 	fmt.Printf("\nHistory of run %s\n", runID)
-	for _, e := range history {
-		fmt.Printf("%3d  %-15s %-20s %s\n", e.Seq, e.Kind, e.StepID, e.Payload)
-	}
-	fmt.Printf("\nRun status:      %s\nPurchase orders: %d\nLLM calls:       %d\n", run.Status, orders.Count, llmCalls(history))
+	printHistory(history)
+	fmt.Printf("\nRun status:      %s\nPurchase orders: %d\nLLM calls:       %d\n", run.Status, orders, llmCalls(history))
 	if run.Status != store.Completed {
 		return fmt.Errorf("run %s is %s, want %s", runID, run.Status, store.Completed)
 	}
