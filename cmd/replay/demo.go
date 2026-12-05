@@ -18,7 +18,7 @@ import (
 )
 
 // demo runs the procurement workflow from start to end through the HTTP API,
-// with its own API server, mocks and worker. It sends the approval itself.
+// with its own API server, mocks and workers. It sends the approval itself.
 func demo(ctx context.Context, st store.Store) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // a real LLM can be slow
 	defer cancel()
@@ -39,18 +39,17 @@ func demo(ctx context.Context, st store.Store) error {
 	if err != nil {
 		return err
 	}
-	workerCtx, stopWorker := context.WithCancel(ctx)
-	worker := exec.CommandContext(workerCtx, exe, "worker", "-id", "worker-1")
-	worker.Env = append(os.Environ(), "MOCKS_URL="+mocksURL)
-	worker.Stdout, worker.Stderr = os.Stdout, os.Stderr
-	if err := worker.Start(); err != nil {
-		stopWorker()
-		return err
+	// A draining worker exits once the run waits or ends, and sends its spans
+	// before it does.
+	work := func(id string) error {
+		cmd := exec.CommandContext(ctx, exe, "worker", "-drain", "-id", id)
+		cmd.Env = append(os.Environ(), "MOCKS_URL="+mocksURL)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("%s: %w", id, err)
+		}
+		return nil
 	}
-	defer func() {
-		stopWorker()
-		worker.Wait()
-	}()
 
 	fmt.Println("$ replay start procurement")
 	id, err := c.start(ctx, "procurement", json.RawMessage("null"))
@@ -58,20 +57,26 @@ func demo(ctx context.Context, st store.Store) error {
 		return err
 	}
 	fmt.Println(id)
-	run, err := waitFor(ctx, c, id, func(r runDetails) bool { return r.WaitingFor != "" || r.Status != store.Running })
+	if err := work("worker-1"); err != nil {
+		return err
+	}
+	run, err := c.show(ctx, id)
 	if err != nil {
 		return err
 	}
 	if run.WaitingFor != "signal:approval" {
 		return fmt.Errorf("run %s is %s, want it waiting for approval", id, run.Status)
 	}
-	fmt.Println("--- the run waits for approval, and holds no worker while it does")
+	fmt.Println("--- the run waits for approval; worker-1 has nothing left to do, and exits")
 
 	fmt.Printf("$ replay signal %s approval\n", id)
 	if err := c.signal(ctx, id, "approval"); err != nil {
 		return err
 	}
-	run, err = waitFor(ctx, c, id, func(r runDetails) bool { return r.Status != store.Running })
+	if err := work("worker-2"); err != nil {
+		return err
+	}
+	run, err = c.show(ctx, id)
 	if err != nil {
 		return err
 	}

@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 func workerCmd(dbURL, mocksURL string, env ...string) *exec.Cmd {
 	cmd := exec.Command(os.Args[0], "worker", "-drain", "-lease", "2s")
 	cmd.Env = append(os.Environ(), "REPLAY_TEST_MAIN=1", "DATABASE_URL="+dbURL, "MOCKS_URL="+mocksURL,
-		"LLM=mock", "REPLAY_CRASH_AFTER=")
+		"LLM=mock", "REPLAY_CRASH_AFTER=", "OTEL_TRACES_EXPORTER=none")
 	cmd.Env = append(cmd.Env, env...)
 	return cmd
 }

@@ -19,6 +19,10 @@ func (j memJournal) SaveStep(_ context.Context, id string, result json.RawMessag
 func (memJournal) StepReplayed(context.Context, string) error { return nil }
 func (memJournal) LLMCalled(context.Context, string) error    { return nil }
 
+func (memJournal) StartStep(ctx context.Context, _ string, _ bool) (context.Context, func(error)) {
+	return ctx, func(error) {}
+}
+
 // LLMReplied and TokensUsed count tokens under the key "tokens".
 func (j memJournal) LLMReplied(_ context.Context, _ string, tokens int) (int, error) {
 	used, _ := j.TokensUsed(context.Background())

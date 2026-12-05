@@ -20,9 +20,10 @@ type DB interface {
 // Lease is one worker's temporary claim on a task. Token goes up by one each
 // time the task is claimed.
 type Lease struct {
-	TaskID int64
-	RunID  string
-	Token  int64
+	TaskID   int64
+	RunID    string
+	Token    int64
+	Attempts int // failed attempts at the run's current step
 }
 
 // Enqueue adds a run's task, ready to be claimed.
@@ -47,8 +48,8 @@ func Claim(ctx context.Context, db DB, workerID string, d time.Duration) (*Lease
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, run_id, fencing_token`, workerID, d).
-		Scan(&l.TaskID, &l.RunID, &l.Token)
+		RETURNING id, run_id, fencing_token, attempts`, workerID, d).
+		Scan(&l.TaskID, &l.RunID, &l.Token, &l.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -104,6 +105,9 @@ func printRun(run runDetails) {
 	fmt.Printf("Input:       %s\n", run.Input)
 	if run.Output != nil {
 		fmt.Printf("Output:      %s\n", run.Output)
+	}
+	if parts := strings.Split(run.TraceParent, "-"); len(parts) == 4 {
+		fmt.Printf("Trace:       http://localhost:16686/trace/%s\n", parts[1])
 	}
 	fmt.Println()
 	printHistory(run.History)

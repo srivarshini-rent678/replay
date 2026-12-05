@@ -11,7 +11,7 @@ approval, without holding a worker.
 You need Go 1.23+, Docker and make. No accounts or API keys.
 
 ```sh
-make up          # start PostgreSQL (and Redpanda and Jaeger, not used yet)
+make up          # start PostgreSQL, Jaeger (and Redpanda, not used yet)
 make demo
 make crash-demo
 ```
@@ -20,13 +20,17 @@ Both demos run a [procurement workflow](examples/procurement/workflow.go): get
 quotes, let an LLM pick a vendor, wait for a manager's approval, create a
 purchase order.
 
-- `make demo` starts a run through the HTTP API, waits until the run asks for
-  approval, sends the approval signal, and shows the finished run.
+- `make demo` starts a run through the HTTP API. A worker runs it until it asks
+  for approval, and exits. The demo sends the approval signal, a second worker
+  finishes the run, and the demo shows it.
 - `make crash-demo` approves the run in advance and kills the first worker right
   after the LLM step. A second worker takes over and finishes the run.
 
 Each demo prints the run's history, the number of purchase orders and the number
 of LLM calls. Both numbers should be 1.
+
+Each run is one trace in Jaeger, at http://localhost:16686, with a span for each
+step, whichever worker ran it. `replay show` prints the link to the trace.
 
 The LLM is a mock by default, which picks the cheapest quote. To use a local
 model in [Ollama](https://ollama.com):
@@ -63,3 +67,6 @@ for approval.
 - Workflow code must be deterministic, and must not change while a run is in
   progress.
 - Panics in goroutines started by a step are not caught and crash the worker.
+- A worker that is killed loses the spans it has not sent yet, about a second's
+  worth. A run that never ends has no root span, so Jaeger shows its step spans
+  without a parent.
