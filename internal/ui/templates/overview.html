@@ -1,0 +1,64 @@
+{{define "title"}}overview{{end}}
+
+{{define "main"}}
+{{with .Overview}}
+<section class="stats" aria-label="All runs">
+  <div class="stat"><span class="num">{{.Completed}}</span><span class="label">completed</span></div>
+  <div class="stat"><span class="num">{{.Running}}</span><span class="label">running</span></div>
+  <div class="stat"><span class="num">{{.Waiting}}</span><span class="label">waiting</span></div>
+  <div class="stat{{if .Failed}} signal{{end}}"><span class="num">{{.Failed}}</span><span class="label">failed</span></div>
+  <div class="stat{{if .DuplicateSteps}} signal{{end}}"><span class="num">{{.DuplicateSteps}}</span><span class="label">duplicated steps · must be 0</span></div>
+  <div class="stat"><span class="num">{{.LLMCallsAvoided}}</span><span class="label">LLM calls avoided by replay</span></div>
+</section>
+{{end}}
+
+<nav class="range" aria-label="Time range">
+  <span class="label">range</span>
+  {{range $i, $r := .Ranges}}{{if $i}}<span class="dot">·</span>{{end}}<a href="/ui?range={{$r.Name}}"{{if eq $r.Name $.Range}} class="current" aria-current="true"{{end}}>{{$r.Name}}</a>{{end}}
+</nav>
+
+{{if .InRange}}
+<div class="charts">
+  {{template "chart" .Steps}}
+  {{template "chart" .Crashes}}
+  {{template "chart" .Latency}}
+  {{template "chart" .InFlight}}
+</div>
+{{else}}
+<p class="empty">No runs in this range</p>
+{{end}}
+
+<section class="recoveries">
+<h2>Recent recoveries</h2>
+<table class="ledger">
+<thead><tr><th>run</th><th>resumed at</th><th>worker</th><th class="r">recovery</th><th class="r">lost</th></tr></thead>
+<tbody>
+{{range .Recoveries}}
+<tr class="link" data-href="/ui/runs/{{.RunID}}">
+  <td class="mono"><a href="/ui/runs/{{.RunID}}" title="{{.RunID}}">{{short .RunID}}</a></td>
+  <td class="mono">{{if .Step}}{{.Step}}{{else}}<span class="muted">—</span>{{end}}</td>
+  <td class="mono">{{.From}} <span class="muted">→</span> {{.To}}</td>
+  <td class="mono r">{{duration .RecoveryIn}}</td>
+  <td class="mono r muted" title="{{time .Lost}}">{{ago .Lost}}</td>
+</tr>
+{{else}}
+<tr><td colspan="5" class="muted">No recoveries in this range</td></tr>
+{{end}}
+</tbody>
+</table>
+</section>
+{{end}}
+
+{{define "chart"}}
+<figure class="chart">
+  <figcaption>
+    <div class="title-row">
+      <h2>{{.Title}}</h2>
+      {{if .Legend}}<span class="legend"><svg width="10" height="10" aria-hidden="true"><rect class="bar" width="10" height="10"/></svg> executed
+        <svg width="10" height="10" aria-hidden="true"><rect class="bar hollow" x="0.5" y="0.5" width="9" height="9"/></svg> from history</span>{{end}}
+    </div>
+    <p class="subtitle">{{.Subtitle}}</p>
+  </figcaption>
+  {{if .Empty}}<p class="empty">{{.Empty}}</p>{{else}}{{.SVG}}{{end}}
+</figure>
+{{end}}

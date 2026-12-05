@@ -24,10 +24,25 @@ function hide() {
   for (const row of document.querySelectorAll(".journal tr.selected")) row.classList.remove("selected");
 }
 
+// copy puts a run ID on the clipboard, and says so for a moment.
+async function copy(button) {
+  try {
+    await navigator.clipboard.writeText(button.dataset.id);
+    const label = button.textContent;
+    button.textContent = "copied";
+    setTimeout(() => { button.textContent = label; }, 1200);
+  } catch { /* no clipboard: the full ID is still in the tooltip */ }
+}
+
 document.addEventListener("click", (event) => {
   if (event.target.closest("#panel .close")) { hide(); return; }
+  const button = event.target.closest("button.copy");
+  if (button) { copy(button); return; }
   const row = event.target.closest(".journal tr[data-seq]");
-  if (row) show(row.dataset.seq);
+  if (row) { show(row.dataset.seq); return; }
+  // A whole row of a runs table opens its run; its own links still work.
+  const link = event.target.closest("tr[data-href]");
+  if (link && !event.target.closest("a")) location.href = link.dataset.href;
 });
 
 document.addEventListener("keydown", (event) => {

@@ -11,12 +11,17 @@
 </head>
 <body data-active="{{.Active}}">
 <div id="live">
-<header class="top">
+<header class="top"><div class="wrap">
   <a class="wordmark" href="/ui">re<span class="bar">|</span>play</a>
-  <span class="meta"><span class="num">{{.Overview.WorkersOnline}}</span> {{if eq .Overview.WorkersOnline 1}}worker{{else}}workers{{end}} online</span>
-  <span class="meta">queue depth <span class="num">{{.Overview.QueueDepth}}</span></span>
-</header>
-<main>
+  <nav class="nav">
+    <a href="/ui"{{if eq .Nav "overview"}} class="current" aria-current="page"{{end}}>Overview</a>
+    <span class="dot">·</span>
+    <a href="/ui/runs"{{if eq .Nav "runs"}} class="current" aria-current="page"{{end}}>Runs</a>
+  </nav>
+  <span class="pair"><span class="label">workers online</span> <span class="value">{{.Overview.WorkersOnline}}</span></span>
+  <span class="pair"><span class="label">queue depth</span> <span class="value">{{.Overview.QueueDepth}}</span></span>
+</div></header>
+<main class="wrap">
 {{template "main" .}}
 </main>
 </div>

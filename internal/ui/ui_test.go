@@ -85,14 +85,28 @@ func TestCrashDemoRun(t *testing.T) {
 		return string(body)
 	}
 
-	list := get("/ui")
-	if !strings.Contains(list, id) {
-		t.Errorf("/ui does not list run %s", id)
+	overview := get("/ui")
+	for _, want := range []string{
+		// worker-2 replays the LLM step twice: after the crash, and after the approval.
+		`<span class="num">2</span><span class="label">LLM calls avoided by replay</span>`,
+		"1 lost lease, recovered in",
+		"of steps served from history",
+		`data-href="/ui/runs/` + id + `"`, // in the recent recoveries
+		`worker-1 <span class="muted">→</span> worker-2`,
+	} {
+		if !strings.Contains(overview, want) {
+			t.Errorf("the overview has no %q", want)
+		}
 	}
-	// worker-2 replays the LLM step twice: after the crash, and after the approval.
-	if !strings.Contains(list, "LLM calls avoided by replay 2") {
-		t.Errorf("the summary does not count the 2 LLM calls avoided by replay")
+	for _, r := range []string{"15m", "1h", "24h", "all"} {
+		get("/ui?range=" + r)
 	}
+
+	runs := get("/ui/runs")
+	if !strings.Contains(runs, `data-id="`+id+`"`) || !strings.Contains(runs, `class="seam"`) {
+		t.Errorf("/ui/runs does not list run %s with a seam in its history", id)
+	}
+	get("/ui/runs?status=completed&before=" + id)
 	page := get("/ui/runs/" + id)
 	svg := page[strings.Index(page, "<svg"):strings.Index(page, "</svg>")]
 	for _, want := range []string{

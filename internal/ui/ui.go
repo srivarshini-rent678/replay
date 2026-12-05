@@ -2,7 +2,8 @@
 // history, where a worker was lost, and which steps came from history instead
 // of running again.
 //
-//	GET /ui              the runs, filtered by ?status=
+//	GET /ui              overview: counts, charts over ?range=, recent recoveries
+//	GET /ui/runs         the runs, filtered by ?status=, 100 a page (?before=)
 //	GET /ui/runs/{id}    one run: its replay strip and its journal
 //	GET /ui/static/...   CSS, JavaScript and fonts
 package ui
@@ -32,6 +33,8 @@ var funcs = template.FuncMap{
 	"duration": formatDuration,
 	"time":     func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
 	"add":      func(a, b int) int { return a + b },
+	"ago":      func(t time.Time) string { return ago(t, time.Now()) },
+	"short":    func(id string) string { return id[:min(len(id), 8)] },
 }
 
 // page parses the layout with one page's template.
@@ -40,8 +43,9 @@ func page(name string) *template.Template {
 }
 
 var (
-	runsPage = page("runs.html")
-	runPage  = page("run.html")
+	overviewTemplate = page("overview.html")
+	runsTemplate     = page("runs.html")
+	runTemplate      = page("run.html")
 )
 
 // Handler serves the viewer under /ui.
@@ -50,7 +54,20 @@ func Handler(st store.Store) http.Handler {
 	static, _ := fs.Sub(staticFiles, "static") // cannot fail
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(static)))
 	mux.HandleFunc("GET /ui", func(w http.ResponseWriter, r *http.Request) {
-		status := r.URL.Query().Get("status")
+		name := r.URL.Query().Get("range")
+		if name != "" && !slices.ContainsFunc(ranges, func(t timeRange) bool { return t.Name == name }) {
+			http.Error(w, "unknown range", http.StatusBadRequest)
+			return
+		}
+		p, err := loadOverviewPage(r.Context(), st, name, time.Now())
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		render(w, overviewTemplate, p)
+	})
+	mux.HandleFunc("GET /ui/runs", func(w http.ResponseWriter, r *http.Request) {
+		status, before := r.URL.Query().Get("status"), r.URL.Query().Get("before")
 		if !slices.Contains(filters, status) {
 			http.Error(w, "unknown status", http.StatusBadRequest)
 			return
@@ -60,14 +77,14 @@ func Handler(st store.Store) http.Handler {
 			serverError(w, err)
 			return
 		}
-		runs, err := loadRuns(r.Context(), st, status)
+		runs, older, err := loadRuns(r.Context(), st, status, before)
 		if err != nil {
 			serverError(w, err)
 			return
 		}
-		active := o.Running+o.Waiting > 0
-		render(w, runsPage, map[string]any{
-			"Overview": o, "Runs": runs, "Filters": filters, "Status": status, "Active": active,
+		render(w, runsTemplate, runsPage{
+			Overview: o, Nav: "runs", Active: o.Running+o.Waiting > 0, Filters: o.filters(),
+			Status: status, Runs: runs, Before: before, Older: older,
 		})
 	})
 	mux.HandleFunc("GET /ui/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +93,7 @@ func Handler(st store.Store) http.Handler {
 			serverError(w, err)
 			return
 		}
-		render(w, runPage, v)
+		render(w, runTemplate, v)
 	})
 	return mux
 }
