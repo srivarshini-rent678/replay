@@ -86,6 +86,20 @@ const selectRuns = `
 	       r.created_at, r.trace_parent
 	FROM workflow_runs r LEFT JOIN tasks t ON t.run_id = r.id`
 
+// WorkerSeen records that a worker is alive.
+func (s Store) WorkerSeen(ctx context.Context, id string) error {
+	_, err := s.DB.Exec(ctx, `
+		INSERT INTO workers (id, seen_at) VALUES ($1, now())
+		ON CONFLICT (id) DO UPDATE SET seen_at = now()`, id)
+	return err
+}
+
+// WorkerGone records that a worker has stopped.
+func (s Store) WorkerGone(ctx context.Context, id string) error {
+	_, err := s.DB.Exec(ctx, `DELETE FROM workers WHERE id = $1`, id)
+	return err
+}
+
 // GetRun returns the run, or ErrNotFound.
 func (s Store) GetRun(ctx context.Context, id string) (Run, error) {
 	rows, _ := s.DB.Query(ctx, selectRuns+` WHERE r.id = $1`, id)
