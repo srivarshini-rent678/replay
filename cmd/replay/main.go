@@ -39,6 +39,7 @@ const usage = `usage: replay <command>
                  -addr localhost:8080
   mocks          serve the quotes service and ERP used by the procurement example
                  -addr localhost:8090
+  events         print every event published to Kafka, from the first
   demo           demo: run procurement from start to end, approving it
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
   crash-demo     demo: kill a procurement run after its LLM step, then finish it
@@ -228,6 +229,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		addr := fs.String("addr", "localhost:8090", "")
 		fs.Parse(args)
 		return serve(ctx, *addr, procurement.Mocks())
+	case "events":
+		return events(ctx)
 	case "crash-m2":
 		return crashM2(ctx, st)
 	case "crash-demo":

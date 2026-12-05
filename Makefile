@@ -1,4 +1,4 @@
-.PHONY: up test migrate worker server mocks demo crash-m2 crash-demo
+.PHONY: up test migrate worker server mocks events demo crash-m2 crash-demo
 
 up:
 	docker compose up -d --wait
@@ -17,6 +17,10 @@ server:
 
 mocks:
 	go run ./cmd/replay mocks $(ARGS)
+
+# Print every event workers have published to Redpanda, then new ones as they come.
+events:
+	go run ./cmd/replay events
 
 # Run a procurement run from start to end through the HTTP API, approving it
 # when it asks.
