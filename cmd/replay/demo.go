@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/srivarshini-rent678/replay/examples/procurement"
@@ -14,6 +16,11 @@ var workflows = map[string]workflow.Func{
 	"three-step":      threeStep(0),
 	"three-step-slow": threeStep(time.Second),
 	"procurement":     procurement.New(mocksURL()),
+}
+
+// workflowTypes returns the names of the workflows, sorted.
+func workflowTypes() []string {
+	return slices.Sorted(maps.Keys(workflows))
 }
 
 func mocksURL() string {
