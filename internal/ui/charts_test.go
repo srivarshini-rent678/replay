@@ -84,3 +84,20 @@ func TestNoLostLeasesInRange(t *testing.T) {
 		t.Errorf("title %q with no lease ever lost", c.Title)
 	}
 }
+
+func TestPreviewUnwrapsJSONInAString(t *testing.T) {
+	for in, want := range map[string]string{
+		`"{\"vendor\": \"acme\", \"price\": 12}"`: `{"vendor":"acme","price":12}`,
+		`"[1, 2]"`:    `[1,2]`,
+		`"just text"`: `"just text"`,
+		`"42"`:        `"42"`,
+		`"{not json"`: `"{not json"`,
+		`{"text": "{\"vendor\":\"Globex\"}", "tokens": 32}`: `{"text":{"vendor":"Globex"},"tokens":32}`,
+		`{"z": 1, "a": ["[2]", "x"]}`:                       `{"z":1,"a":[[2],"x"]}`,
+		`not json`:                                          `not json`,
+	} {
+		if got := preview([]byte(in)); got != want {
+			t.Errorf("preview(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

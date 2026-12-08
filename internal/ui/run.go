@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -249,9 +250,73 @@ func journal(run store.Run, leases []lease) []journalRow {
 	return rows
 }
 
+// unwrap replaces each JSON string in a payload that holds a JSON object or
+// array, such as an LLM's answer, with that JSON, so it reads without escaped
+// quotes. Keys keep their order. A payload that is not JSON is returned as it is.
+func unwrap(payload json.RawMessage) json.RawMessage {
+	var buf bytes.Buffer
+	if unwrapInto(&buf, payload) != nil {
+		return payload
+	}
+	return buf.Bytes()
+}
+
+func unwrapInto(buf *bytes.Buffer, raw json.RawMessage) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return errors.New("empty")
+	}
+	switch raw[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return err
+		}
+		if inner := bytes.TrimSpace([]byte(s)); len(inner) > 0 && (inner[0] == '{' || inner[0] == '[') && json.Valid(inner) {
+			return unwrapInto(buf, inner)
+		}
+	case '{', '[':
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		open, _ := dec.Token()
+		buf.WriteString(fmt.Sprint(open))
+		for i := 0; dec.More(); i++ {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			if raw[0] == '{' {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				k, _ := json.Marshal(key)
+				buf.Write(k)
+				buf.WriteByte(':')
+			}
+			var v json.RawMessage
+			if err := dec.Decode(&v); err != nil {
+				return err
+			}
+			if err := unwrapInto(buf, v); err != nil {
+				return err
+			}
+		}
+		closing, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		buf.WriteString(fmt.Sprint(closing))
+		return nil
+	}
+	if !json.Valid(raw) {
+		return errors.New("not JSON")
+	}
+	buf.Write(raw)
+	return nil
+}
+
 // preview is the start of a payload, on one line.
 func preview(payload json.RawMessage) string {
-	s := string(payload)
+	s := string(unwrap(payload))
 	if s == "" || s == "null" {
 		return ""
 	}
@@ -262,6 +327,7 @@ func preview(payload json.RawMessage) string {
 }
 
 func pretty(payload json.RawMessage) string {
+	payload = unwrap(payload)
 	var buf bytes.Buffer
 	if json.Indent(&buf, payload, "", "  ") != nil {
 		return string(payload)
@@ -469,27 +535,23 @@ func layout(run store.Run, leases []lease, now time.Time) strip {
 	return s
 }
 
-// The sequence view of the strip: each lane's steps as equal slots, in order.
-// A lane starts where the one before ended; the page's CSS sizes the slots to
-// fill the width, down to a minimum, and wraps a lane rather than scroll.
+// The sequence view of the strip: each lane's steps as slots, in order, every
+// lane from the left edge. A slot is as wide as its label, 72px at least, and
+// a lane that does not fit wraps rather than scroll. A divider runs across the
+// view between lanes and says why the next lease began.
 type sequence struct {
-	Slots int // in all lanes
-	Seams int // between lanes
 	Lanes []seqLane
 }
 
 type seqLane struct {
-	Label       string
-	Index       int
-	Before      int // slots in the lanes before this one
-	SeamsBefore int // seams before this lane's own
-	Seam        *seqSeam
-	Slots       []seqSlot
-	End         *stripEnd // on the last lane of a run that is over
+	Label string
+	Seam  *seqSeam // the divider above this lane
+	Slots []seqSlot
+	End   *stripEnd // on the last lane of a run that is over
 }
 
-// seqSeam is the boundary before a lane: vermilion if the lease before it was
-// lost, plain after a wait or a failed attempt.
+// seqSeam is the divider before a lane: vermilion if the lease before it was
+// lost, a hairline after a wait or a failed attempt.
 type seqSeam struct {
 	Lost  bool
 	Label string
@@ -505,19 +567,25 @@ type seqSlot struct {
 func sequenceOf(run store.Run, leases []lease, now time.Time) sequence {
 	var q sequence
 	for i, l := range leases {
-		lane := seqLane{Label: l.label(), Index: i, Before: q.Slots, SeamsBefore: max(i-1, 0)}
+		lane := seqLane{Label: l.label()}
 		if i > 0 {
 			prev := leases[i-1]
 			gap := formatDuration(l.Events[0].Time.Sub(prev.last().Time))
-			switch {
+			switch last := prev.last(); {
 			case prev.lost():
-				lane.Seam = &seqSeam{Lost: true, Label: "recovered in " + gap}
-			case prev.last().Kind == "step.failed":
-				lane.Seam = &seqSeam{Label: "retry in " + gap}
+				lane.Seam = &seqSeam{Lost: true, Label: "lease lost · recovered in " + gap}
+			case last.Kind == "step.failed":
+				lane.Seam = &seqSeam{Label: "retried after " + gap}
+			case last.Kind == "run.waiting":
+				var p struct{ Signal string }
+				json.Unmarshal(last.Payload, &p)
+				lane.Seam = &seqSeam{Label: "resumed after timer"}
+				if p.Signal != "" {
+					lane.Seam.Label = "resumed after " + p.Signal
+				}
 			default:
-				lane.Seam = &seqSeam{}
+				lane.Seam = &seqSeam{Label: "resumed"}
 			}
-			q.Seams++
 		}
 		starts := stepStarts(l)
 		for _, e := range l.Events {
@@ -550,12 +618,10 @@ func sequenceOf(run store.Run, leases []lease, now time.Time) sequence {
 				lane.Slots = append(lane.Slots, slot)
 			}
 		}
-		q.Slots += len(lane.Slots)
 		q.Lanes = append(q.Lanes, lane)
 	}
 	if n := len(q.Lanes); n > 0 && run.Status != store.Running {
 		q.Lanes[n-1].End = &stripEnd{Failed: run.Status == store.Failed}
 	}
-	q.Slots = max(q.Slots, 1)
 	return q
 }

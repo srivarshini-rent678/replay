@@ -49,9 +49,11 @@ ID. `make events` prints them all.
 - **A run**: its replay strip, one lane per lease, with solid bars for steps
   that ran, outlined bars for steps taken from history and a vermilion seam
   where a worker was lost. The strip has two views: Sequence (the default)
-  gives every step the same width, with its duration under it; Time sizes
-  steps by how long they took. Below it, every history event, with details on
-  click.
+  lists the steps in order, each as wide as its name, with its duration under
+  it and a divider between lanes that says why the next lease began (a lost
+  lease, or a resume after a signal or timer); Time sizes steps by how long
+  they took. Below it, every history event, with details on click; a result
+  that is JSON inside a string is shown as that JSON.
 
 Pages refresh themselves every 2 seconds while a run is active.
 

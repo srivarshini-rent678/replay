@@ -49,12 +49,11 @@
 </div>
 {{end}}
 {{else}}{{with .Sequence}}
-<div class="seq" style="--n: {{.Slots}}; --s: {{.Seams}}">
+<div class="seq">
 {{range .Lanes}}
+{{with .Seam}}<div class="divider{{if .Lost}} lost{{end}}"><i></i><span>{{.Label}}</span></div>{{end}}
 <div class="lane-label">{{.Label}}</div>
 <div class="slots">
-  {{if .Index}}<div class="spacer" style="--k: {{.Before}}; --j: {{.SeamsBefore}}"></div>{{end}}
-  {{with .Seam}}<div class="seam{{if .Lost}} lost{{end}}"{{if .Lost}} title="lease lost: {{.Label}}"{{end}}>{{with .Label}}<span>{{.}}</span>{{end}}</div>{{end}}
   {{range .Slots}}<div class="slot {{.Kind}}" title="{{.Title}}"><div class="box">{{.Name}}</div><div class="under">{{.Under}}</div></div>
   {{end}}
   {{with .End}}<div class="end{{if .Failed}} failed{{end}}" title="{{if .Failed}}failed{{else}}completed{{end}}"><i></i></div>{{end}}

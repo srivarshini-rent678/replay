@@ -120,7 +120,8 @@ func TestCrashDemoRun(t *testing.T) {
 	}
 	seq := page[strings.Index(page, `<div class="seq"`):strings.Index(page, `<table class="ledger journal">`)]
 	for _, want := range []string{
-		`<div class="seam lost" title="lease lost: recovered in`,
+		`<div class="divider lost"><i></i><span>lease lost · recovered in `,
+		`<div class="divider"><i></i><span>resumed after approval</span></div>`,
 		`<div class="slot executed" title="llm_pick_vendor#2 executed in`,
 		`<div class="slot hollow" title="llm_pick_vendor#2 from history`,
 		`<div class="slot wait" title="waited`,
@@ -131,6 +132,10 @@ func TestCrashDemoRun(t *testing.T) {
 		if !strings.Contains(seq, want) {
 			t.Errorf("the sequence view has no %q:\n%s", want, seq)
 		}
+	}
+	// The LLM's answer is JSON in a string: the journal shows the JSON.
+	if journal := page[strings.Index(page, `<table class="ledger journal">`):]; strings.Contains(journal, `\&#34;`) {
+		t.Errorf("the journal shows escaped quotes:\n%s", journal)
 	}
 	if strings.Contains(page, `<div class="strip">`) {
 		t.Errorf("the sequence view also draws the time view")
