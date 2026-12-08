@@ -80,7 +80,12 @@ go run ./cmd/replay show <run>
 Run each long-running command in its own terminal. `go run ./cmd/replay` lists
 every command. `make test` runs the tests, which need Docker; they include a
 crash after each step of the workflow, a worker killed while a run waits
-for approval, and runs whose events must all reach Redpanda in order.
+for approval, runs whose events must all reach Redpanda in order, and a 50-run
+load test with a worker crash.
+
+`make loadtest` runs 1,000 workflows of 10 steps on 4 workers, kills one worker
+halfway and checks from the database that no run was lost and no step result
+saved twice. [BENCHMARKS.md](BENCHMARKS.md) has the numbers from one laptop.
 
 ## Known limits
 

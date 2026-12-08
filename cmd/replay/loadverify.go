@@ -25,11 +25,12 @@ type loadReport struct {
 	// loadtest_attempts, and should all be in runs that lost a lease.
 	Reruns, RerunRuns, RerunRunsLostLease int
 
-	Wall             time.Duration // first run created to last step saved
-	StepsSaved       int
-	StepP50, StepP99 time.Duration   // a step: from the event before it to its result
-	RunP50, RunP99   time.Duration   // a run: created to its last event
-	Recoveries       []time.Duration // per lost lease: its last event to the next lease
+	Wall               time.Duration // first run created to last step saved
+	StepsSaved         int
+	StepP50, StepP99   time.Duration   // a step: from the event before it to its result
+	RunP50, RunP99     time.Duration   // a run: its first event to its last
+	QueueP50, QueueP99 time.Duration   // a run: created to its first event
+	Recoveries         []time.Duration // per lost lease: its last event to the next lease
 }
 
 // ok reports whether no run was lost and no step was missing or duplicated.
@@ -78,13 +79,15 @@ func verifyLoad(ctx context.Context, st store.Store, ids []string, steps int) (l
 	}
 	if err == nil {
 		err = q(`WITH runs AS (
-				SELECT r.created_at AS began, max(h.created_at) AS ended
+				SELECT r.created_at AS created, min(h.created_at) AS began, max(h.created_at) AS ended
 				FROM workflow_runs r JOIN history_events h ON h.run_id = r.id
 				WHERE r.id = ANY($1::uuid[]) GROUP BY r.id, r.created_at)
-			SELECT coalesce(max(ended) - min(began), '0'),
+			SELECT coalesce(max(ended) - min(created), '0'),
 			       coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY ended - began), '0'),
-			       coalesce(percentile_disc(0.99) WITHIN GROUP (ORDER BY ended - began), '0')
-			FROM runs`, &r.Wall, &r.RunP50, &r.RunP99)
+			       coalesce(percentile_disc(0.99) WITHIN GROUP (ORDER BY ended - began), '0'),
+			       coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY began - created), '0'),
+			       coalesce(percentile_disc(0.99) WITHIN GROUP (ORDER BY began - created), '0')
+			FROM runs`, &r.Wall, &r.RunP50, &r.RunP99, &r.QueueP50, &r.QueueP99)
 	}
 	if err != nil {
 		return r, fmt.Errorf("verify: %w", err)
@@ -122,8 +125,9 @@ func (r loadReport) print(w io.Writer) {
 		fmt.Fprintf(w, "  %.1f runs/s, %.0f steps/s\n", float64(r.Runs)/secs, float64(r.StepsSaved)/secs)
 	}
 	fmt.Fprintf(w, "latency, from history timestamps\n")
-	fmt.Fprintf(w, "  step  p50 %s, p99 %s\n", short(r.StepP50), short(r.StepP99))
-	fmt.Fprintf(w, "  run   p50 %s, p99 %s\n", short(r.RunP50), short(r.RunP99))
+	fmt.Fprintf(w, "  step, event before to result   p50 %s, p99 %s\n", short(r.StepP50), short(r.StepP99))
+	fmt.Fprintf(w, "  run, first event to last       p50 %s, p99 %s\n", short(r.RunP50), short(r.RunP99))
+	fmt.Fprintf(w, "  queued, created to first event p50 %s, p99 %s\n", short(r.QueueP50), short(r.QueueP99))
 	fmt.Fprintf(w, "recovery, from a lost lease's last event to the next lease\n")
 	if len(r.Recoveries) == 0 {
 		fmt.Fprintf(w, "  no lease lost\n")
