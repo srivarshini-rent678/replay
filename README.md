@@ -248,8 +248,9 @@ GitHub Actions runs them on every push, with the race detector.
 - **The benchmark numbers come from one laptop.** Everything ran on one
   machine, Docker included. The load-test steps are a 3 ms sleep, not real
   work.
-- **A load-test table in the schema.** The load test's steps record their
-  attempts in a `loadtest_attempts` table, which is part of the schema.
+- **The schema includes a table that only the load test uses,**
+  `loadtest_attempts`, in which the load test's steps record each attempt so
+  that steps run again after a crash can be counted.
 
 ## Compared with Temporal
 

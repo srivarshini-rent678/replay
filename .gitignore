@@ -3,3 +3,7 @@
 .env
 # The private project plan.
 PLAN.md
+# Local instructions for the coding assistant.
+CLAUDE.md
+# Local tool settings.
+.claude/
