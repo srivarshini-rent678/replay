@@ -60,7 +60,7 @@ outbox.
 
 ## Quick start
 
-You need Go 1.23 or later, Docker with Compose, and make. `make loadtest` also
+You need Go 1.23.8 or later, Docker with Compose (running), and make. `make loadtest` also
 needs bash 4 and curl; on Windows, run it from Git Bash. No accounts or API
 keys.
 
