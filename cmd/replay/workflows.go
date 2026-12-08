@@ -8,6 +8,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/srivarshini-rent678/replay/examples/loadtest"
 	"github.com/srivarshini-rent678/replay/examples/procurement"
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
@@ -16,6 +19,18 @@ var workflows = map[string]workflow.Func{
 	"three-step":      threeStep(0),
 	"three-step-slow": threeStep(time.Second),
 	"procurement":     procurement.New(mocksURL()),
+	"loadtest":        loadtest.New(nil), // workers record attempts: see withAttempts
+}
+
+// withAttempts returns the workflows with the load test's steps recording
+// each attempt in loadtest_attempts, as the given worker.
+func withAttempts(db *pgxpool.Pool, worker string) map[string]workflow.Func {
+	out := maps.Clone(workflows)
+	out["loadtest"] = loadtest.New(func(ctx context.Context, key string) error {
+		_, err := db.Exec(ctx, `INSERT INTO loadtest_attempts (key, worker) VALUES ($1, $2)`, key, worker)
+		return err
+	})
+	return out
 }
 
 // workflowTypes returns the names of the workflows, sorted.

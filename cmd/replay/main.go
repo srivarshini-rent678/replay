@@ -44,6 +44,9 @@ const usage = `usage: replay <command>
   demo           demo: run procurement from start to end, approving it
   crash-m2       demo: kill one of two workers mid-run; the other finishes it
   crash-demo     demo: kill a procurement run after its LLM step, then finish it
+  loadtest       start runs of the loadtest workflow through the API, wait for
+                 them all to finish, and check their history
+                 -runs 1000   -steps 10   -clients 16 (concurrent starts)
 
 These commands call the HTTP API at REPLAY_API (default: http://localhost:8080):
 
@@ -181,7 +184,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		w := worker.Worker{
 			ID:         *id,
 			Store:      st,
-			Workflows:  workflows,
+			Workflows:  withAttempts(db, *id),
 			Lease:      *lease,
 			RetryBase:  time.Second,
 			LLM:        llm,
@@ -236,6 +239,15 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return crashM2(ctx, st)
 	case "crash-demo":
 		return crashDemo(ctx, st)
+	case "loadtest":
+		fs := flag.NewFlagSet("loadtest", flag.ExitOnError)
+		cfg := loadConfig{}
+		fs.IntVar(&cfg.Runs, "runs", 1000, "")
+		fs.IntVar(&cfg.Steps, "steps", 10, "")
+		fs.IntVar(&cfg.Clients, "clients", 16, "")
+		fs.DurationVar(&cfg.Timeout, "timeout", 10*time.Minute, "")
+		fs.Parse(args)
+		return loadTest(ctx, st, newClient(), cfg, os.Stdout)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
