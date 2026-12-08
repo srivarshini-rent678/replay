@@ -108,3 +108,36 @@ func TestReplayOfUnchangedCode(t *testing.T) {
 		t.Errorf("got %+v, %v; want the run completed", run, err)
 	}
 }
+
+// TestVersionMismatchFailsTheRun runs a run of version 1 on a worker with
+// version 2 of its workflow: the run fails without running a step.
+func TestVersionMismatchFailsTheRun(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	old, err := st.CreateRun(ctx, "wf", json.RawMessage("null")) // version 1
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := st.CreateVersionedRun(ctx, "wf", 2, json.RawMessage("null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	executions := 0
+	w := Worker{ID: "w", Store: st, Lease: lease, RetryBase: 1, Versions: map[string]int{"wf": 2},
+		Workflows: map[string]workflow.Func{"wf": func(wctx *workflow.Context, _ json.RawMessage) (any, error) {
+			executions++
+			return workflow.Step(wctx, "a", func(context.Context) (int, error) { return 1, nil })
+		}}}
+	w.Run(ctx, true)
+
+	status, message, retries := failure(t, st, old)
+	if want := "version mismatch: run v1, worker v2"; status != store.Failed || message != want || retries != 0 {
+		t.Errorf("version 1 run: got %s with %q, %d step failures; want failed with %q, none", status, message, retries, want)
+	}
+	if run, err := st.GetRun(ctx, current); err != nil || run.Status != store.Completed || run.Version != 2 {
+		t.Errorf("version 2 run: got %+v, %v; want it completed", run, err)
+	}
+	if executions != 1 {
+		t.Errorf("the workflow ran %d times; want once, for the version 2 run only", executions)
+	}
+}

@@ -185,6 +185,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			ID:         *id,
 			Store:      st,
 			Workflows:  withAttempts(db, *id),
+			Versions:   workflowVersions(),
 			Lease:      *lease,
 			RetryBase:  time.Second,
 			LLM:        llm,
@@ -227,7 +228,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fs := flag.NewFlagSet("server", flag.ExitOnError)
 		addr := fs.String("addr", "localhost:8080", "")
 		fs.Parse(args)
-		return serve(ctx, *addr, ui.Routes(api.Handler(st, workflowTypes()), ui.Handler(st)))
+		return serve(ctx, *addr, ui.Routes(api.Handler(st, workflowVersions()), ui.Handler(st)))
 	case "mocks":
 		fs := flag.NewFlagSet("mocks", flag.ExitOnError)
 		addr := fs.String("addr", "localhost:8090", "")

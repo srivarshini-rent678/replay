@@ -17,7 +17,7 @@ import (
 
 func TestAPI(t *testing.T) {
 	st, _ := storetest.New(t)
-	srv := httptest.NewServer(Handler(st, []string{"echo"}))
+	srv := httptest.NewServer(Handler(st, map[string]int{"echo": 3}))
 	defer srv.Close()
 
 	// call sends a request and decodes the JSON response into out.
@@ -48,14 +48,20 @@ func TestAPI(t *testing.T) {
 	var created struct{ ID string }
 	call("POST", "/runs", `{"workflow": "echo", "input": {"n": 1}}`, http.StatusCreated, &created)
 
-	var list []struct{ ID, Workflow, Status string }
+	var list []struct {
+		ID, Workflow, Status string
+		Version              int
+	}
 	call("GET", "/runs", "", http.StatusOK, &list)
 	if len(list) != 1 || list[0].ID != created.ID || list[0].Workflow != "echo" || list[0].Status != "running" {
 		t.Errorf("got runs %+v, want the one created", list)
 	}
+	if len(list) == 1 && list[0].Version != 3 {
+		t.Errorf("the run has version %d; want 3, the workflow's version", list[0].Version)
+	}
 
 	// The run waits for a signal, which the API sends.
-	w := worker.Worker{ID: "worker", Store: st, Lease: 2 * time.Second, Workflows: map[string]workflow.Func{
+	w := worker.Worker{ID: "worker", Store: st, Lease: 2 * time.Second, Versions: map[string]int{"echo": 3}, Workflows: map[string]workflow.Func{
 		"echo": func(wctx *workflow.Context, input json.RawMessage) (any, error) {
 			signal, err := workflow.WaitForSignal[json.RawMessage](wctx, "go")
 			return map[string]json.RawMessage{"input": input, "signal": signal}, err

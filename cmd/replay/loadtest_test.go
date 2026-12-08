@@ -21,7 +21,7 @@ func TestLoadTest(t *testing.T) {
 	st, dbURL := storetest.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srv := httptest.NewServer(api.Handler(st, workflowTypes()))
+	srv := httptest.NewServer(api.Handler(st, workflowVersions()))
 	defer srv.Close()
 
 	// One worker in its own process kills itself once step_05 of its first

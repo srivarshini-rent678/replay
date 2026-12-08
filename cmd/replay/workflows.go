@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,17 +13,29 @@ import (
 	"github.com/srivarshini-rent678/replay/sdk/workflow"
 )
 
-var workflows = map[string]workflow.Func{
-	"three-step":      threeStep(0),
-	"three-step-slow": threeStep(time.Second),
-	"procurement":     procurement.New(mocksURL()),
-	"loadtest":        loadtest.New(nil), // workers record attempts: see withAttempts
+// registry is every workflow this binary can run, by type. Bump a workflow's
+// version when its steps change: runs started with another version then fail
+// instead of replaying history the new code does not match.
+var registry = map[string]registered{
+	"three-step":      {threeStep(0), 1},
+	"three-step-slow": {threeStep(time.Second), 1},
+	"procurement":     {procurement.New(mocksURL()), 1},
+	"loadtest":        {loadtest.New(nil), 1}, // workers record attempts: see withAttempts
+}
+
+// registered is a workflow and the version of its code.
+type registered struct {
+	fn      workflow.Func
+	version int
 }
 
 // withAttempts returns the workflows with the load test's steps recording
 // each attempt in loadtest_attempts, as the given worker.
 func withAttempts(db *pgxpool.Pool, worker string) map[string]workflow.Func {
-	out := maps.Clone(workflows)
+	out := map[string]workflow.Func{}
+	for name, r := range registry {
+		out[name] = r.fn
+	}
 	out["loadtest"] = loadtest.New(func(ctx context.Context, key string) error {
 		_, err := db.Exec(ctx, `INSERT INTO loadtest_attempts (key, worker) VALUES ($1, $2)`, key, worker)
 		return err
@@ -33,9 +43,13 @@ func withAttempts(db *pgxpool.Pool, worker string) map[string]workflow.Func {
 	return out
 }
 
-// workflowTypes returns the names of the workflows, sorted.
-func workflowTypes() []string {
-	return slices.Sorted(maps.Keys(workflows))
+// workflowVersions returns each workflow's version, by type.
+func workflowVersions() map[string]int {
+	out := map[string]int{}
+	for name, r := range registry {
+		out[name] = r.version
+	}
+	return out
 }
 
 func mocksURL() string {

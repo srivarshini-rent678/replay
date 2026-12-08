@@ -149,7 +149,7 @@ func TestApprovalSurvivesWorkerRestart(t *testing.T) {
 	st, dbURL := storetest.New(t)
 	mocks := httptest.NewServer(procurement.Mocks())
 	defer mocks.Close()
-	apiSrv := httptest.NewServer(api.Handler(st, workflowTypes()))
+	apiSrv := httptest.NewServer(api.Handler(st, workflowVersions()))
 	defer apiSrv.Close()
 	c := client{apiSrv.URL}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

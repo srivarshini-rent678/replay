@@ -31,8 +31,11 @@ type Worker struct {
 	ID        string
 	Store     store.Store
 	Workflows map[string]workflow.Func // by workflow type
-	Lease     time.Duration            // how long a dead worker keeps its task
-	RetryBase time.Duration            // longest delay before a step's first retry
+	// Versions is the version of each workflow's code, by workflow type; 1 if
+	// absent. A run started with another version fails without running.
+	Versions  map[string]int
+	Lease     time.Duration // how long a dead worker keeps its task
+	RetryBase time.Duration // longest delay before a step's first retry
 	LLM       workflow.LLMConfig
 	Tracer    trace.Tracer // nil means the global tracer provider's
 
@@ -173,6 +176,11 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	if !ok {
 		return fmt.Errorf("unknown workflow type %q", run.Type)
 	}
+	if mine := w.version(run.Type); run.Version != mine {
+		// Its history was written by other code: replaying it here could take
+		// different decisions. No other attempt would do better.
+		return w.failRun(ctx, lease, run, fmt.Errorf("version mismatch: run v%d, worker v%d", run.Version, mine))
+	}
 	history, err := w.Store.StepResults(ctx, run.ID)
 	if err != nil {
 		return err
@@ -235,6 +243,14 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	slog.Info("run finished", "run", run.ID, "status", status, "output", string(output))
 	w.endRun(run, status, failure)
 	return nil
+}
+
+// version is the version of the worker's code for a workflow type.
+func (w *Worker) version(workflowType string) int {
+	if v, ok := w.Versions[workflowType]; ok {
+		return v
+	}
+	return 1
 }
 
 // failRun ends a run that no retry can help, with workflow.failed in its

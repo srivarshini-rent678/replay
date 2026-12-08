@@ -38,15 +38,25 @@ type Run struct {
 	CreatedAt  time.Time `json:"created_at"`
 	// The run's W3C trace context, with the trace ID and the root span's ID.
 	TraceParent string `json:"trace_parent"`
+	// The version of the workflow's code that the run was started with.
+	Version int `json:"version"`
 }
 
-// CreateRun adds a run for a worker to pick up and returns its ID.
+// CreateRun adds a run of version 1 of a workflow for a worker to pick up, and
+// returns its ID.
 func (s Store) CreateRun(ctx context.Context, workflowType string, input json.RawMessage) (string, error) {
+	return s.CreateVersionedRun(ctx, workflowType, 1, input)
+}
+
+// CreateVersionedRun adds a run of the given version of a workflow for a worker
+// to pick up, and returns its ID. A worker runs it only if it has the same
+// version of the workflow.
+func (s Store) CreateVersionedRun(ctx context.Context, workflowType string, version int, input json.RawMessage) (string, error) {
 	var id string
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx,
-			`INSERT INTO workflow_runs (type, input) VALUES ($1, $2) RETURNING id`,
-			workflowType, input).Scan(&id)
+			`INSERT INTO workflow_runs (type, input, version) VALUES ($1, $2, $3) RETURNING id`,
+			workflowType, input, version).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -83,7 +93,7 @@ func (s Store) Claim(ctx context.Context, workerID string, d time.Duration) (*qu
 const selectRuns = `
 	SELECT r.id, r.type, r.status, r.input, r.output,
 	       CASE WHEN t.status = 'waiting' THEN coalesce('signal:' || t.wait_signal, 'timer') ELSE '' END,
-	       r.created_at, r.trace_parent
+	       r.created_at, r.trace_parent, r.version
 	FROM workflow_runs r LEFT JOIN tasks t ON t.run_id = r.id`
 
 // WorkerSeen records that a worker is alive.

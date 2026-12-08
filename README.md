@@ -218,8 +218,11 @@ GitHub Actions runs them on every push, with the race detector.
   got <code step>`. The check compares step names and their order, not what
   the code does between steps or passes to them. Code that calls the same
   steps but decides differently is not caught.
-- **No versioning.** Workflow code must not change while runs are in progress.
-  Each run has a `version` column, but it is always 1 and nothing checks it.
+- **Versioning is all or nothing.** Each workflow declares a version (1 by
+  default), and new runs store it. A worker fails a run whose version differs
+  from its own (`version mismatch: run v1, worker v2`) without running it.
+  There is no way to keep old runs going on old code next to new runs, and no
+  migration: bump the version only when the runs in progress may fail.
 - **No cancellation and no child workflows.** There is no way to cancel or
   reset a run from the API or the viewer.
 - **One PostgreSQL, polling.** All workers share one database and poll it
@@ -258,7 +261,7 @@ replay to rebuild a run's state. It has a small fraction of the features.
 |---|---|---|
 | History and replay of deterministic workflow code | yes | yes |
 | Leases, retries with backoff, durable timers, signals | yes | yes |
-| Workflow versioning (changing code under running workflows) | no | yes |
+| Changing code under running workflows | a version number per workflow; runs of another version fail | patching and worker versioning keep old runs going |
 | Sharding and scaling past one database | no | yes |
 | Child workflows, cancellation | no | yes |
 | SDKs | Go only, in this repo | mature SDKs for Go, Java, TypeScript, Python, .NET and more |

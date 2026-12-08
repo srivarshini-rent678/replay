@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 
@@ -21,8 +22,10 @@ import (
 // listLimit is how many runs GET /runs returns.
 const listLimit = 100
 
-// Handler serves the API. workflows are the workflow types that can be started.
-func Handler(st store.Store, workflows []string) http.Handler {
+// Handler serves the API. workflows are the workflow types that can be started,
+// with the version of each that new runs get.
+func Handler(st store.Store, workflows map[string]int) http.Handler {
+	types := slices.Sorted(maps.Keys(workflows))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /runs", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -33,14 +36,15 @@ func Handler(st store.Store, workflows []string) http.Handler {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("decode request: %w", err))
 			return
 		}
-		if !slices.Contains(workflows, req.Workflow) {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("unknown workflow %q; known: %v", req.Workflow, workflows))
+		version, ok := workflows[req.Workflow]
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("unknown workflow %q; known: %v", req.Workflow, types))
 			return
 		}
 		if len(req.Input) == 0 {
 			req.Input = json.RawMessage("null")
 		}
-		id, err := st.CreateRun(r.Context(), req.Workflow, req.Input)
+		id, err := st.CreateVersionedRun(r.Context(), req.Workflow, version, req.Input)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return

@@ -29,7 +29,7 @@ func demo(ctx context.Context, st store.Store) error {
 	if err != nil {
 		return err
 	}
-	apiURL, err := serveLocal(api.Handler(st, workflowTypes()))
+	apiURL, err := serveLocal(api.Handler(st, workflowVersions()))
 	if err != nil {
 		return err
 	}

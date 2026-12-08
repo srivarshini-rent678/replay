@@ -75,6 +75,11 @@ function from the start:
   without a retry: `workflow.failed` with `non-determinism detected: expected
   <history step>, got <code step>`. Retrying would meet the same mismatch.
 
+Each workflow in a worker's registry has a version, 1 by default, and the API
+stores it on every new run. When a worker claims a run, it compares the run's
+version with its own. If they differ, it fails the run with `version mismatch:
+run v<a>, worker v<b>`, before running any of it, again without a retry.
+
 Workflow code must therefore be deterministic: the time, random numbers and
 network calls belong inside steps. Each step's context carries an idempotency
 key, `<run ID>:<step ID>`. It is the same on every attempt, so outside systems
