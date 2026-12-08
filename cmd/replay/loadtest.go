@@ -22,7 +22,8 @@ type loadConfig struct {
 
 // loadTest starts cfg.Runs runs of the loadtest workflow through the API and
 // waits until every one has finished, printing progress once a second as
-// "progress: <done>/<runs> completed, <n> failed, <s>s elapsed".
+// "progress: <done>/<runs> completed, <n> failed, <s>s elapsed". Then it checks
+// the runs' history in the database and prints what it found: see verifyLoad.
 func loadTest(ctx context.Context, st store.Store, c client, cfg loadConfig, out io.Writer) error {
 	if cfg.Runs < 1 || cfg.Steps < 1 || cfg.Clients < 1 {
 		return errors.New("loadtest: -runs, -steps and -clients must be at least 1")
@@ -51,7 +52,7 @@ func loadTest(ctx context.Context, st store.Store, c client, cfg loadConfig, out
 		fmt.Fprintf(out, "progress: %d/%d completed, %d failed, %.1fs elapsed\n",
 			completed, len(ids), failed, time.Since(began).Seconds())
 		if completed+failed == len(ids) {
-			return nil
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -59,6 +60,15 @@ func loadTest(ctx context.Context, st store.Store, c client, cfg loadConfig, out
 		case <-tick.C:
 		}
 	}
+	report, err := verifyLoad(ctx, st, ids, cfg.Steps)
+	if err != nil {
+		return err
+	}
+	report.print(out)
+	if !report.ok() {
+		return errors.New("loadtest: runs were lost, or steps missing or duplicated")
+	}
+	return nil
 }
 
 // startRuns starts the runs with cfg.Clients requests at a time.
