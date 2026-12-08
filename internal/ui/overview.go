@@ -36,7 +36,7 @@ type overviewPage struct {
 	Crashes    chart
 	Latency    chart
 	InFlight   chart
-	Recoveries []recovery
+	Recoveries []recovery // the last 5, of all time
 }
 
 // recovery is a lost lease and the lease that took over from it.
@@ -115,6 +115,62 @@ func recoveries(runs []runHistory) []recovery {
 	return out
 }
 
+// lastRecoveries returns the n latest lost leases of all time. Only the runs
+// that lost a lease are read: those where a lease was acquired after an event
+// that does not hand the run back (see lease.lost).
+func lastRecoveries(ctx context.Context, st store.Store, n int) ([]recovery, error) {
+	runs, err := loadHistories(ctx, st, `run_id IN (
+		SELECT h.run_id FROM history_events h
+		JOIN history_events p ON p.run_id = h.run_id AND p.seq = h.seq - 1
+		WHERE h.kind = 'lease.acquired' AND h.seq > $1
+		  AND p.kind NOT IN ('run.waiting', 'step.failed', 'workflow.failed'))`, 1)
+	if err != nil {
+		return nil, err
+	}
+	out := recoveries(runs)
+	return out[:min(len(out), n)], nil
+}
+
+// zoom is the part of the range [from, to] that has activity: the first to
+// the last event in it, with 5% to spare on each side, and 5 minutes at least.
+func zoom(from, to time.Time, runs []runHistory) window {
+	var first, last time.Time
+	for _, r := range runs {
+		for _, l := range r.Leases {
+			for _, e := range l.Events {
+				if e.Time.Before(from) || e.Time.After(to) {
+					continue
+				}
+				if first.IsZero() || e.Time.Before(first) {
+					first = e.Time
+				}
+				if e.Time.After(last) {
+					last = e.Time
+				}
+			}
+		}
+	}
+	if first.IsZero() {
+		return window{from, to}
+	}
+	pad := last.Sub(first) / 20
+	a, b := first.Add(-pad), last.Add(pad)
+	if least := 5 * time.Minute; b.Sub(a) < least {
+		mid := a.Add(b.Sub(a) / 2)
+		a, b = mid.Add(-least/2), mid.Add(least/2)
+	}
+	if a.Before(from) {
+		a, b = from, b.Add(from.Sub(a))
+	}
+	if b.After(to) {
+		a, b = a.Add(-b.Sub(to)), to
+	}
+	if a.Before(from) {
+		a = from
+	}
+	return window{a, b}
+}
+
 func loadOverviewPage(ctx context.Context, st store.Store, rangeName string, now time.Time) (overviewPage, error) {
 	p := overviewPage{Nav: "overview", Ranges: ranges, Range: rangeName}
 	var err error
@@ -122,6 +178,9 @@ func loadOverviewPage(ctx context.Context, st store.Store, rangeName string, now
 		return p, err
 	}
 	p.Active = p.Overview.Running+p.Overview.Waiting > 0
+	if p.Recoveries, err = lastRecoveries(ctx, st, 5); err != nil {
+		return p, err
+	}
 
 	span := func(name string) time.Duration {
 		for _, r := range ranges {
@@ -170,15 +229,18 @@ func loadOverviewPage(ctx context.Context, st store.Store, rangeName string, now
 			lost = append(lost, r)
 		}
 	}
-	p.Recoveries = lost[:min(len(lost), 5)]
 
 	spans, err := loadRunSpans(ctx, st, from)
 	if err != nil {
 		return p, err
 	}
-	w := window{from, now}
+	w := zoom(from, now, runs)
 	p.Steps = stepsChart(w, runs)
-	p.Crashes = crashChart(w, lost)
+	var last *recovery
+	if len(p.Recoveries) > 0 {
+		last = &p.Recoveries[0]
+	}
+	p.Crashes = crashChart(w, lost, last, now)
 	p.Latency = latencyChart(runs, from)
 	p.InFlight = inFlightChart(w, spans, lost)
 	return p, nil
@@ -210,17 +272,67 @@ func (w window) frac(t time.Time) float64 {
 	return math.Max(0, math.Min(1, float64(t.Sub(w.From))/float64(w.To.Sub(w.From))))
 }
 
+// waitName is what a wait step waits for, "Timer" or the signal's name with a
+// capital, such as "Approval"; ok is false if the step does not wait. The SDK
+// names these steps sleep and wait_for_<signal>.
+func waitName(step string) (string, bool) {
+	if step == "sleep" {
+		return "Timer", true
+	}
+	if signal, ok := strings.CutPrefix(step, "wait_for_"); ok && signal != "" {
+		return strings.ToUpper(signal[:1]) + signal[1:], true
+	}
+	return "", false
+}
+
 // stepDurations returns how long each executed step took, by step name, for
-// the steps saved since from.
+// the steps saved since from. Waits are left out: see waitDurations.
 func stepDurations(runs []runHistory, from time.Time) map[string][]time.Duration {
 	out := map[string][]time.Duration{}
 	for _, r := range runs {
 		for _, l := range r.Leases {
 			starts := stepStarts(l)
 			for _, e := range l.Events {
-				if e.Kind == "step.completed" && !e.Time.Before(from) {
-					name, _, _ := strings.Cut(e.StepID, "#")
-					out[name] = append(out[name], e.Time.Sub(starts[e.Seq]))
+				name, _, _ := strings.Cut(e.StepID, "#")
+				if _, wait := waitName(name); wait || e.Kind != "step.completed" || e.Time.Before(from) {
+					continue
+				}
+				out[name] = append(out[name], e.Time.Sub(starts[e.Seq]))
+			}
+		}
+	}
+	return out
+}
+
+// waitDurations returns how long each wait that ended since from lasted, by
+// what it waited for: from the run.waiting event to the step's completion, or,
+// if the run never had to wait, the step's own time.
+func waitDurations(runs []runHistory, from time.Time) map[string][]time.Duration {
+	out := map[string][]time.Duration{}
+	for _, r := range runs {
+		waiting := map[string]time.Time{} // when each wait step first waited
+		for _, l := range r.Leases {
+			starts := stepStarts(l)
+			for _, e := range l.Events {
+				name, _, _ := strings.Cut(e.StepID, "#")
+				label, wait := waitName(name)
+				if !wait {
+					continue
+				}
+				switch e.Kind {
+				case "run.waiting":
+					if _, ok := waiting[e.StepID]; !ok {
+						waiting[e.StepID] = e.Time
+					}
+				case "step.completed":
+					if e.Time.Before(from) {
+						continue
+					}
+					start, ok := waiting[e.StepID]
+					if !ok {
+						start = starts[e.Seq]
+					}
+					out[label] = append(out[label], e.Time.Sub(start))
 				}
 			}
 		}

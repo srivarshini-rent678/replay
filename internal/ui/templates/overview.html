@@ -29,8 +29,9 @@
 <p class="empty">No runs in this range</p>
 {{end}}
 
+{{if .Recoveries}}
 <section class="recoveries">
-<h2>Recent recoveries</h2>
+<h2>Last 5 recoveries</h2>
 <table class="ledger">
 <thead><tr><th>run</th><th>resumed at</th><th>worker</th><th class="r">recovery</th><th class="r">lost</th></tr></thead>
 <tbody>
@@ -42,12 +43,11 @@
   <td class="mono r">{{duration .RecoveryIn}}</td>
   <td class="mono r muted" title="{{time .Lost}}">{{ago .Lost}}</td>
 </tr>
-{{else}}
-<tr><td colspan="5" class="muted">No recoveries in this range</td></tr>
 {{end}}
 </tbody>
 </table>
 </section>
+{{end}}
 {{end}}
 
 {{define "chart"}}
@@ -61,5 +61,6 @@
     <p class="subtitle">{{.Subtitle}}</p>
   </figcaption>
   {{if .Empty}}<p class="empty">{{.Empty}}</p>{{else}}{{.SVG}}{{end}}
+  {{range .Notes}}<p class="note">{{.}}</p>{{end}}
 </figure>
 {{end}}

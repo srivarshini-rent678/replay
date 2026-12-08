@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"html/template"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -20,13 +21,14 @@ type chart struct {
 	Legend          bool   // executed and from history swatches, in the title row
 	Empty           string // instead of the drawing
 	SVG             template.HTML
+	Notes           []string // lines under the drawing
 }
 
 const (
-	plotLeft = 7.0 // % of the width, for the y-axis labels
-	plotTop  = 10  // px
-	plotH    = 150 // px
-	chartH   = plotTop + plotH + 24
+	plotLeft = 7.0                  // % of the width, for the y-axis labels
+	plotTop  = 10                   // px
+	plotH    = 206                  // px
+	chartH   = plotTop + plotH + 24 // 240
 )
 
 func xPct(frac float64) float64 { return plotLeft + (100-plotLeft)*frac }
@@ -80,26 +82,78 @@ func (b *svg) yGrid(top float64, unit string) {
 	}
 }
 
-// xTimes labels the time axis at its start, middle and end.
-func (b *svg) xTimes(w window) {
-	layout := "15:04"
-	if w.To.Sub(w.From) > 20*time.Hour {
-		layout = "Jan 2 15:04"
-	}
-	for i, anchor := range []string{"start", "middle", "end"} {
-		frac := float64(i) / 2
-		t := w.From.Add(time.Duration(frac * float64(w.To.Sub(w.From))))
-		b.f(`<text class="axis" x="%.2f%%" y="%d" text-anchor="%s">%s</text>`, xPct(frac), chartH-4, anchor, t.Local().Format(layout))
-	}
+// floorLocal is t rounded down to a multiple of step on the local clock, so
+// that ticks and bars fall on whole minutes and hours where the reader is.
+func floorLocal(t time.Time, step time.Duration) time.Time {
+	_, off := t.Local().Zone()
+	shift := time.Duration(off) * time.Second
+	return t.Add(shift).Truncate(step).Add(-shift)
 }
 
-// bucketSizes are the widths the steps chart may give its bars.
-var bucketSizes = []time.Duration{
+// tickSteps are the intervals the time axis may label.
+var tickSteps = []time.Duration{
+	10 * time.Second, 15 * time.Second, 30 * time.Second,
 	time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute, 30 * time.Minute,
-	time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour, 7 * 24 * time.Hour,
+	time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour, 2 * 24 * time.Hour, 7 * 24 * time.Hour,
 }
 
-func stepsChart(w window, runs []runHistory) chart {
+// ticks returns the times the axis labels, at the smallest interval that
+// leaves room for each label, and their format.
+func ticks(w window) ([]time.Time, string) {
+	span := w.To.Sub(w.From)
+	format := func(step time.Duration) (string, int) {
+		switch {
+		case step < time.Minute:
+			return "15:04:05", 5
+		case step >= 24*time.Hour:
+			return "Jan 2", 5
+		case span > 20*time.Hour:
+			return "Jan 2 15:04", 4
+		}
+		return "15:04", 7
+	}
+	step := tickSteps[len(tickSteps)-1]
+	for _, s := range tickSteps {
+		if _, most := format(s); int(span/s) <= most {
+			step = s
+			break
+		}
+	}
+	layout, _ := format(step)
+	var out []time.Time
+	for t := floorLocal(w.From, step); !t.After(w.To); t = t.Add(step) {
+		if !t.Before(w.From) {
+			out = append(out, t)
+		}
+	}
+	return out, layout
+}
+
+// xTimes marks and labels the time axis at round times.
+func (b *svg) xTimes(w window) {
+	ts, layout := ticks(w)
+	for _, t := range ts {
+		x, anchor := xPct(w.frac(t)), "middle"
+		if w.frac(t) > 0.96 {
+			anchor = "end"
+		}
+		b.f(`<line class="grid" x1="%.3f%%" x2="%.3f%%" y1="%d" y2="%d"/>`, x, x, plotTop+plotH, plotTop+plotH+4)
+		b.f(`<text class="axis" x="%.3f%%" y="%d" text-anchor="%s">%s</text>`, x, chartH-4, anchor, t.Local().Format(layout))
+	}
+}
+
+// bucketSizes are the widths the steps chart may give its bars. Each is at
+// most 2.5 times the one before, so the smallest that gives at most 60 bars
+// gives at least 20 for any window over the 5 minutes the zoom allows.
+var bucketSizes = []time.Duration{
+	5 * time.Second, 10 * time.Second, 15 * time.Second, 30 * time.Second,
+	time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute, 30 * time.Minute,
+	time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour, 2 * 24 * time.Hour, 5 * 24 * time.Hour,
+}
+
+// buckets returns the bar width for w, the start of the first bar, which is
+// on a round time, and the number of bars.
+func buckets(w window) (time.Duration, time.Time, int) {
 	bucket := bucketSizes[len(bucketSizes)-1]
 	for _, b := range bucketSizes {
 		if w.To.Sub(w.From)/b <= 60 {
@@ -107,7 +161,13 @@ func stepsChart(w window, runs []runHistory) chart {
 			break
 		}
 	}
-	n := int(math.Ceil(float64(w.To.Sub(w.From)) / float64(bucket)))
+	start := floorLocal(w.From, bucket)
+	n := int(math.Ceil(float64(w.To.Sub(start)) / float64(bucket)))
+	return bucket, start, max(n, 1)
+}
+
+func stepsChart(w window, runs []runHistory) chart {
+	bucket, start, n := buckets(w)
 	executed, replayed := make([]float64, n), make([]float64, n)
 	var nExecuted, nReplayed int
 	for _, r := range runs {
@@ -116,7 +176,7 @@ func stepsChart(w window, runs []runHistory) chart {
 				if e.Time.Before(w.From) || e.Time.After(w.To) {
 					continue
 				}
-				i := min(int(e.Time.Sub(w.From)/bucket), n-1)
+				i := min(int(e.Time.Sub(start)/bucket), n-1)
 				switch e.Kind {
 				case "step.completed":
 					executed[i]++
@@ -135,10 +195,7 @@ func stepsChart(w window, runs []runHistory) chart {
 		replayed[i] /= perMinute
 		peak = max(peak, executed[i]+replayed[i])
 	}
-	c := chart{Legend: true, Subtitle: "Steps per minute, executed and from history"}
-	if bucket > time.Minute {
-		c.Subtitle += ", averaged over " + formatBucket(bucket)
-	}
+	c := chart{Legend: true, Subtitle: "Steps per minute, executed and from history, one bar per " + strings.TrimPrefix(formatBucket(bucket), "1 ")}
 	if nExecuted+nReplayed == 0 {
 		c.Title, c.Empty = "No steps in this range", "No steps in this range"
 		return c
@@ -149,9 +206,10 @@ func stepsChart(w window, runs []runHistory) chart {
 	var b svg
 	b.open(chartH, "Steps per minute, executed and from history")
 	b.yGrid(top, "")
-	slot := (100 - plotLeft) / float64(n)
 	for i := range n {
-		x, wd := plotLeft+slot*(float64(i)+0.15), slot*0.7
+		t0 := start.Add(time.Duration(i) * bucket)
+		x0, x1 := xPct(w.frac(t0)), xPct(w.frac(t0.Add(bucket)))
+		x, wd := x0+(x1-x0)*0.15, (x1-x0)*0.7
 		if executed[i] > 0 {
 			y := yPx(executed[i], top)
 			b.f(`<rect class="bar" x="%.3f%%" width="%.3f%%" y="%.1f" height="%.1f"><title>%s executed per minute</title></rect>`,
@@ -174,12 +232,16 @@ func formatBucket(d time.Duration) string {
 		return plural(int(d/(24*time.Hour)), "day", "days")
 	case d >= time.Hour:
 		return plural(int(d/time.Hour), "hour", "hours")
-	default:
+	case d >= time.Minute:
 		return plural(int(d/time.Minute), "minute", "minutes")
+	default:
+		return plural(int(d/time.Second), "second", "seconds")
 	}
 }
 
-func crashChart(w window, lost []recovery) chart {
+// crashChart draws the leases lost in w. last is the latest lease ever lost,
+// for the title when none was lost in the range.
+func crashChart(w window, lost []recovery, last *recovery, now time.Time) chart {
 	c := chart{Subtitle: "One tick per lost lease; its height is the time until another worker took over"}
 	longest := -1
 	for i, r := range lost {
@@ -189,7 +251,10 @@ func crashChart(w window, lost []recovery) chart {
 	}
 	switch len(lost) {
 	case 0:
-		c.Title = "No lost leases"
+		c.Title = "No lost leases in this range"
+		if last != nil {
+			c.Title += " · last one " + ago(last.Lost, now)
+		}
 	case 1:
 		c.Title = "1 lost lease, recovered in " + formatDuration(lost[0].RecoveryIn)
 	default:
@@ -221,7 +286,13 @@ func crashChart(w window, lost []recovery) chart {
 }
 
 func latencyChart(runs []runHistory, from time.Time) chart {
-	c := chart{Subtitle: "Executed steps: dot at p50, line to p99. Replays are not counted"}
+	c := chart{Subtitle: "Executed steps: dot at p50, line to p99. Replays and waits are not counted"}
+	waits := waitDurations(runs, from)
+	for _, name := range slices.Sorted(maps.Keys(waits)) {
+		ds := sortedDurations(waits[name])
+		c.Notes = append(c.Notes, fmt.Sprintf("%s waits: p50 %s, p99 %s",
+			name, formatDuration(percentile(ds, 0.5)), formatDuration(percentile(ds, 0.99))))
+	}
 	type row struct {
 		name     string
 		p50, p99 time.Duration

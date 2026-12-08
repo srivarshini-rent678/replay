@@ -40,9 +40,10 @@ ID. `make events` prints them all.
 
 - **Overview**: counts of runs by status, duplicated steps (always 0) and LLM
   calls avoided by replay; charts of steps per minute (executed or from
-  history), lost leases and their recovery time, step latency (p50 to p99) and
-  runs in flight, over the last 15 minutes, hour, day or all time; and the most
-  recent recoveries.
+  history), lost leases and their recovery time, step latency (p50 to p99,
+  with signal and timer waits summed up apart) and runs in flight, over the
+  last 15 minutes, hour, day or all time, zoomed to when there was activity;
+  and the last 5 recoveries of all time.
 - **Runs**: the runs, newest first, by status, each with a small strip of its
   leases that marks where one was lost.
 - **A run**: its replay strip, one lane per lease, with solid bars for steps

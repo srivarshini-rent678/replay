@@ -93,10 +93,15 @@ func TestCrashDemoRun(t *testing.T) {
 		"of steps served from history",
 		`data-href="/ui/runs/` + id + `"`, // in the recent recoveries
 		`worker-1 <span class="muted">→</span> worker-2`,
+		"<h2>Last 5 recoveries</h2>",
+		`<p class="note">Approval waits: p50 `,
 	} {
 		if !strings.Contains(overview, want) {
 			t.Errorf("the overview has no %q", want)
 		}
+	}
+	if strings.Contains(overview, `>wait_for_approval</text>`) {
+		t.Error("the step latency chart counts the approval wait as a step")
 	}
 	for _, r := range []string{"15m", "1h", "24h", "all"} {
 		get("/ui?range=" + r)
