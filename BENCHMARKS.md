@@ -82,6 +82,9 @@ sent to Jaeger, which runs on the same laptop and takes CPU from PostgreSQL
 and the workers. Tracing is on by default for workers; `TRACING=on make
 loadtest` runs the same test with it.
 
+With tracing on, the same test ran at 18.4 runs/s instead of 21.1, 13% slower,
+with step p99 65.8 ms instead of 32.0 ms (one run each, so expect some noise).
+
 ## Under CPU contention
 
 During an earlier load test with the test suite running, 3 leases expired
