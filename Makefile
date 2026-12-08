@@ -1,4 +1,4 @@
-.PHONY: up test migrate worker server mocks events demo crash-m2 crash-demo
+.PHONY: up test migrate worker server mocks events demo crash-m2 crash-demo loadtest
 
 up:
 	docker compose up -d --wait
@@ -34,3 +34,8 @@ crash-m2: migrate
 # Kill a worker after the LLM step of a procurement run; another one finishes it.
 crash-demo: migrate
 	go run ./cmd/replay crash-demo
+
+# 1,000 runs of 10 steps on 4 workers, with one worker killed halfway; see
+# BENCHMARKS.md. RUNS, STEPS and TRACING=on change it: see scripts/loadtest.sh.
+loadtest:
+	bash scripts/loadtest.sh
