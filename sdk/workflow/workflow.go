@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -54,6 +56,7 @@ type Context struct {
 	runID   string
 	journal Journal
 	history map[string]json.RawMessage // saved results by step ID
+	order   []string                   // saved step IDs, in call order
 	calls   int                        // steps called so far
 	stepID  string                     // the latest of them
 	llm     LLMConfig
@@ -63,7 +66,42 @@ type Context struct {
 // NewContext is called by the worker. history holds the results saved by
 // earlier executions of the run, by step ID.
 func NewContext(ctx context.Context, runID string, journal Journal, history map[string]json.RawMessage, llm LLMConfig) *Context {
-	return &Context{Context: ctx, runID: runID, journal: journal, history: history, llm: llm}
+	return &Context{Context: ctx, runID: runID, journal: journal, history: history, order: callOrder(history), llm: llm}
+}
+
+// callOrder returns the saved step IDs in the order they were called. A step
+// ID ends with its call number, and steps finish in order, so a run's history
+// holds the steps numbered 1 to len(history). An ID out of that range leaves
+// its place empty, which no step matches.
+func callOrder(history map[string]json.RawMessage) []string {
+	order := make([]string, len(history))
+	for id := range history {
+		var n int
+		if i := strings.LastIndexByte(id, '#'); i >= 0 {
+			n, _ = strconv.Atoi(id[i+1:])
+		}
+		if n >= 1 && n <= len(order) {
+			order[n-1] = id
+		}
+	}
+	return order
+}
+
+// NondeterminismError reports that the workflow called a different step than
+// its history has at that point, or returned before calling every step in its
+// history: the code has changed, or depends on something that is not saved.
+// The run fails, without a retry.
+type NondeterminismError struct {
+	Expected string // the step ID in history
+	Got      string // the step ID the code called; empty if the workflow returned
+}
+
+func (e *NondeterminismError) Error() string {
+	got := e.Got
+	if got == "" {
+		got = "the end of the workflow"
+	}
+	return fmt.Sprintf("non-determinism detected: expected %s, got %s", e.Expected, got)
 }
 
 // Err returns the error that stopped the run: a *StepError if a step failed,
@@ -77,9 +115,15 @@ func (c *Context) Err() error {
 
 // Execute is called by the worker. It runs the workflow and returns its encoded
 // output. If the workflow panics, it returns an error and the panic's stack.
+//
+// A workflow that returns before it has called every step in its history stops
+// with a *NondeterminismError: see Err.
 func (c *Context) Execute(fn Func, input json.RawMessage) (output json.RawMessage, stack string, err error) {
 	return call(func() (json.RawMessage, error) {
 		result, err := fn(c, input)
+		if c.Err() == nil && c.calls < len(c.order) {
+			c.err = &NondeterminismError{Expected: c.order[c.calls]}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -148,6 +192,12 @@ func (c *Context) begin(name string) (started, error) {
 	s := started{id: fmt.Sprintf("%s#%d", name, c.calls)}
 	c.stepID = s.id
 
+	// Until the run passes the end of its history, each call must be the step
+	// that history has at that point.
+	if c.calls <= len(c.order) && s.id != c.order[c.calls-1] {
+		c.err = &NondeterminismError{Expected: c.order[c.calls-1], Got: s.id}
+		return s, c.err
+	}
 	if saved, ok := c.history[s.id]; ok {
 		slog.Info("step from history", "step", s.id)
 		ctx, end := c.journal.StartStep(c.Context, s.id, true)
@@ -156,11 +206,6 @@ func (c *Context) begin(name string) (started, error) {
 		}
 		end(c.err)
 		s.saved, s.replayed = saved, true
-		return s, c.err
-	}
-	// Steps finish in order, so the first len(history) calls must all be saved.
-	if c.calls <= len(c.history) {
-		c.err = fmt.Errorf("workflow is not deterministic: step %s is not in the run's history", s.id)
 		return s, c.err
 	}
 	s.ctx, s.end = c.journal.StartStep(c.Context, s.id, false)

@@ -200,6 +200,11 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 		slog.Info("run waiting", "run", run.ID, "reason", waiting)
 		return nil
 	}
+	var nondeterminism *workflow.NondeterminismError
+	if errors.As(stopped, &nondeterminism) {
+		// Replaying again would meet the same mismatch.
+		return w.failRun(ctx, lease, run, nondeterminism)
+	}
 	if stopped != nil {
 		var stepErr *workflow.StepError
 		if !errors.As(stopped, &stepErr) {
@@ -229,6 +234,17 @@ func (w *Worker) execute(ctx context.Context, lease queue.Lease) error {
 	}
 	slog.Info("run finished", "run", run.ID, "status", status, "output", string(output))
 	w.endRun(run, status, failure)
+	return nil
+}
+
+// failRun ends a run that no retry can help, with workflow.failed in its
+// history.
+func (w *Worker) failRun(ctx context.Context, lease queue.Lease, run store.Run, failure error) error {
+	if err := w.Store.FailRun(ctx, lease, failure, "", errorOutput(failure)); err != nil {
+		return err
+	}
+	slog.Error("run failed", "run", run.ID, "err", failure)
+	w.endRun(run, store.Failed, failure)
 	return nil
 }
 

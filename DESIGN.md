@@ -68,10 +68,12 @@ function from the start:
 - The first step without a result runs. Its result is encoded, saved
   (`step.completed`), then decoded, so the workflow sees the same value now as
   it would on replay.
-- Steps finish in order, so the first N calls must all have results, where N
-  is the number of saved results. If one of them does not, the code has
-  changed or is not deterministic. The run stops with "workflow is not
-  deterministic" and does not continue.
+- Steps finish in order, and a step ID ends with its call number, so the
+  history holds the steps numbered 1 to N. Call k must be the step that
+  history has at k. If it is not, or the workflow returns before its Nth
+  call, the code has changed or is not deterministic. The run fails at once,
+  without a retry: `workflow.failed` with `non-determinism detected: expected
+  <history step>, got <code step>`. Retrying would meet the same mismatch.
 
 Workflow code must therefore be deterministic: the time, random numbers and
 network calls belong inside steps. Each step's context carries an idempotency

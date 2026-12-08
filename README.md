@@ -210,10 +210,14 @@ GitHub Actions runs them on every push, with the race detector.
 - **At least once.** See Guarantees. An LLM call made just before a crash is
   made again. The token budget counts both replies, unless the worker dies
   before the first reply's tokens are saved.
-- **Determinism.** Workflow code must be deterministic: anything that can vary
-  (the time, random numbers, network calls) must be inside a step. Replay
-  notices a workflow that calls a step its history does not have where one is
-  expected. It then stops executing the run, which never finishes.
+- **Determinism is checked by step ID only.** Workflow code must be
+  deterministic: anything that can vary (the time, random numbers, network
+  calls) must be inside a step. On replay, if the code calls a different step
+  than history has at that point, or returns before calling all of them, the
+  run fails at once with `non-determinism detected: expected <history step>,
+  got <code step>`. The check compares step names and their order, not what
+  the code does between steps or passes to them. Code that calls the same
+  steps but decides differently is not caught.
 - **No versioning.** Workflow code must not change while runs are in progress.
   Each run has a `version` column, but it is always 1 and nothing checks it.
 - **No cancellation and no child workflows.** There is no way to cancel or
